@@ -1,34 +1,40 @@
 <script lang="ts">
 	import { onMount, tick, untrack } from 'svelte';
 	import { page } from '$app/state';
+	import Footer from '$lib/components/Footer.svelte';
 	import Loading from '$lib/components/Loading.svelte';
 	import Showcase from '$lib/components/sections/Showcase.svelte';
 	import TopNav from '$lib/components/TopNav.svelte';
 	import HomeScene from '$lib/components/scene/HomeScene.svelte';
+	import ProfilePanel from '$lib/components/scene/ProfilePanel.svelte';
 	import SurfaceOverlay from '$lib/components/scene/SurfaceOverlay.svelte';
 	import SurfaceReturn from '$lib/components/scene/SurfaceReturn.svelte';
 	import LocationMap from '$lib/components/icons/LocationMap.svelte';
 	import AvailabilityChartLine from '$lib/components/icons/AvailabilityChartLine.svelte';
 	import { enterHome, leaveHome, playSceneSfx } from '$lib/audio/manager';
 	import { CONTACT } from '$lib';
-	import type { HomeSceneController } from '$lib/scene/home-scene';
+	import type { HomeSceneController, SceneStatus } from '$lib/scene/home-scene';
 	import { HomeLayerState } from '$lib/scene/layer-state.svelte';
 	import { createSnapInput } from '$lib/scene/snap-input';
 
+	const PANEL_ID = 'home-panel';
+	const TOGGLE_ID = 'home-panel-toggle';
+
 	let ready = $state(false);
+	let mounted = $state(false);
 	let reducedMotion = $state(false);
+	let sceneStatus = $state<SceneStatus | 'loading'>('loading');
 	let controller: HomeSceneController | null = null;
 	const layers = new HomeLayerState(
 		{
-			dive: (ms) => {
-				// Start fetching the Underworld now if the idle preload hasn't yet.
-				void controller?.preload('underworld');
-				controller?.dive(ms);
+			transition: (to, timing) => {
+				// No canvas (no WebGL, lost context, failed layer): the layer state fades in CSS.
+				if (!controller || sceneStatus === 'fallback') return undefined;
+				return controller.transition(to, timing);
 			},
-			rise: (ms) => controller?.rise(ms),
 			show: (layer) => controller?.show(layer),
+			ready: (layer) => controller?.preload(layer),
 			sound: () => playSceneSfx('swoop'),
-			scrollTop: () => window.scrollTo({ top: 0, left: 0, behavior: 'instant' }),
 			settled: async (layer) => {
 				// The pressed control just became inert; keep keyboard focus somewhere sensible.
 				// Wait for the DOM update first: focus() on a still-inert element does nothing.
@@ -36,16 +42,21 @@
 				const lost = !document.activeElement || document.activeElement === document.body;
 				const stranded = document.activeElement?.closest('[inert], [data-surface-return]');
 				if (!lost && !stranded) return;
+				// Underworld: the panel toggle (the heading is hidden while the panel is closed).
 				const target =
-					layer === 'underworld'
-						? document.getElementById('home-name')
-						: document.querySelector<HTMLElement>('.dive-button');
+					layer === 'surface'
+						? document.querySelector<HTMLElement>('.dive-button')
+						: document.getElementById(forced ? 'home-name' : TOGGLE_ID);
 				target?.focus({ preventScroll: true });
 			}
 		},
 		() => reducedMotion
 	);
 	const underworld = $derived(layers.layer === 'underworld');
+	// No WebGL (or the Underworld failed to build): nothing to look at but the content, so the
+	// panel stays open in the Underworld and cannot be closed.
+	const forced = $derived(sceneStatus === 'fallback');
+	const panelOpen = $derived(underworld && (layers.panelOpen || forced));
 
 	function sceneReady(next: HomeSceneController | null) {
 		controller = next;
@@ -57,17 +68,15 @@
 		});
 	}
 
+	function togglePanel() {
+		if (layers.panelOpen) layers.setPanel(false);
+		else layers.openPanel();
+	}
+
 	// Browser Back/Forward over the shallow Underworld entry.
 	$effect(() => {
 		void page.state.layer;
 		untrack(() => layers.reconcile());
-	});
-
-	// The Surface (and both transitions) never scroll the document.
-	$effect(() => {
-		const root = document.documentElement;
-		root.toggleAttribute('data-scene-lock', !underworld);
-		return () => root.removeAttribute('data-scene-lock');
 	});
 
 	onMount(() => {
@@ -77,8 +86,11 @@
 		syncMotion();
 		motion.addEventListener('change', syncMotion);
 		layers.start();
+		mounted = true;
 		const root = document.documentElement;
 		root.setAttribute('data-home-scene', '');
+		// Home never scrolls the document, in any layer: the panel scrolls inside itself.
+		root.setAttribute('data-scene-lock', '');
 		const stopInput = createSnapInput({
 			layer: () => layers.layer,
 			enabled: () => ready && layers.idle,
@@ -91,14 +103,34 @@
 			layers.dispose();
 			motion.removeEventListener('change', syncMotion);
 			root.removeAttribute('data-home-scene');
+			root.removeAttribute('data-scene-lock');
 			leaveHome();
 		};
 	});
 </script>
 
+<svelte:head>
+	<!-- Without JS there is no loader, scene or layer switch: the content is a static open panel. -->
+	<noscript>
+		<style>
+			.loader-screen,
+			.surface-overlay,
+			[data-surface-return],
+			[data-home-header] {
+				display: none !important;
+			}
+			/* Scroll-reveal blocks render with their hidden initial style. */
+			[data-panel] .showcase-stack > div {
+				opacity: 1 !important;
+				transform: none !important;
+			}
+		</style>
+	</noscript>
+</svelte:head>
+
 <Loading oncomplete={() => (ready = true)} />
 
-<!-- Scene, overlay and controls sit outside <main>: its pre-ready transform/blur would
+<!-- Scene, overlay and controls sit outside <main> (the panel): its own transform would
      re-anchor fixed descendants. -->
 <HomeScene
 	layer={layers.layer}
@@ -106,10 +138,23 @@
 	revealed={ready}
 	visible={layers.sceneVisible}
 	fade={layers.sceneFade}
+	hold={layers.sceneHold}
 	{reducedMotion}
 	oncontroller={sceneReady}
+	onstatus={(status) => (sceneStatus = status)}
 />
-<TopNav {ready} scrim={underworld} />
+<TopNav
+	{ready}
+	scrim={underworld}
+	panel={{
+		visible: ready && underworld && !forced,
+		expanded: panelOpen,
+		attention: layers.attention,
+		controls: PANEL_ID,
+		ontoggle: togglePanel,
+		onattentionend: () => (layers.attention = false)
+	}}
+/>
 <SurfaceOverlay layer={layers.layer} revealed={ready} ondive={() => layers.requestDive()} />
 <SurfaceReturn
 	visible={ready && underworld}
@@ -117,14 +162,19 @@
 	onrise={() => layers.requestRise()}
 />
 
-<main
-	class="home-main"
-	class:ready
-	class:submerged={!underworld || layers.exiting}
+<ProfilePanel
+	id={PANEL_ID}
+	live={mounted}
+	open={panelOpen}
+	closable={!forced}
+	{ready}
+	{reducedMotion}
+	request={layers.panelRequest}
+	toggleId={TOGGLE_ID}
+	headingId="home-name"
+	onclose={() => layers.setPanel(false)}
 	data-home-ready={ready}
 	data-home-layer={layers.layer}
-	inert={!ready || !underworld}
-	aria-busy={!ready}
 >
 	<section class="home-hero" data-home-hero aria-labelledby="home-name">
 		<div class="home-profile" data-home-profile>
@@ -203,37 +253,11 @@
 	</section>
 
 	<Showcase />
-</main>
+	<Footer />
+</ProfilePanel>
 
 <style>
-	.home-main {
-		opacity: 0;
-		transform: translateY(6px);
-		filter: blur(2px);
-		transition:
-			opacity 500ms ease,
-			transform 500ms ease,
-			filter 500ms ease;
-	}
-	.home-main.ready {
-		opacity: 1;
-		transform: none;
-		filter: none;
-	}
-	/* Surface and transitions: the Underworld content waits unseen (and out of the a11y tree). */
-	.home-main.submerged,
-	.home-main.ready.submerged {
-		opacity: 0;
-		visibility: hidden;
-		transition:
-			opacity 300ms ease,
-			visibility 0s linear 300ms;
-	}
-	/* Browser Back restores scroll (0, 0) at once; hide instantly so no jump shows. */
-	.home-main.ready.submerged[data-home-layer='rising'] {
-		transition: none;
-	}
-	/* Focus lands here after a dive; the heading itself needs no ring. */
+	/* Focus lands here when the panel opens; the heading itself needs no ring. */
 	#home-name:focus {
 		outline: none;
 	}
@@ -241,8 +265,20 @@
 		position: relative;
 		display: grid;
 		place-items: center;
-		min-height: 100svh;
-		padding: 130px 24px;
+		padding: 56px 28px 64px;
+	}
+	/* Showcase and footer read as panel sections, not full-screen page sections. */
+	.home-hero ~ :global(section) {
+		min-height: 0;
+		margin-top: 0;
+		padding: 8px 28px 24px;
+	}
+	.home-hero ~ :global(section .showcase-stack) {
+		gap: 64px;
+	}
+	.home-hero ~ :global(footer) {
+		padding: 24px 28px 32px;
+		font-size: 14px;
 	}
 	.home-profile {
 		width: min(100%, 560px);
@@ -349,7 +385,12 @@
 	}
 	@media (max-width: 600px) {
 		.home-hero {
-			padding: 155px 24px;
+			padding: 48px 22px 56px;
+		}
+		.home-hero ~ :global(section),
+		.home-hero ~ :global(footer) {
+			padding-right: 22px;
+			padding-left: 22px;
 		}
 		.home-profile {
 			max-width: 390px;
@@ -372,8 +413,8 @@
 	}
 	@media (max-height: 650px) {
 		.home-hero {
-			padding-top: 140px;
-			padding-bottom: 140px;
+			padding-top: 40px;
+			padding-bottom: 40px;
 		}
 		.biography {
 			font-size: 14px;
@@ -387,12 +428,6 @@
 		}
 	}
 	@media (prefers-reduced-motion: reduce) {
-		.home-main {
-			opacity: 1;
-			transform: none;
-			filter: none;
-			transition: none;
-		}
 		.status-ping {
 			animation: none;
 			opacity: 0;

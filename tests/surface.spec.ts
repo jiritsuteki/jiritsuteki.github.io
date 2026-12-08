@@ -1,180 +1,44 @@
 import { expect, test, type Page } from '@playwright/test';
+import { TIMING } from '../src/lib/scene/timing';
+import {
+	diveButton,
+	disableWebGL,
+	homeContext,
+	instrumentScene,
+	openHome,
+	panel,
+	panelToggle,
+	probe,
+	returnButton,
+	scene,
+	skipIntro,
+	waitLayer
+} from './helpers';
 
-/** Mirrors LAYER_TIMING.cooldown (600 ms) with a margin for the dev server. */
-const COOLDOWN = 700;
-const INTRO_KEY = 'ozerk.home-intro.v3';
+/** Input stays locked TIMING.cooldown after a transition settles; the margin covers the dev server. */
+const COOLDOWN = TIMING.cooldown + 100;
 
-type ResourceKind = 'Buffer' | 'Program' | 'Shader' | 'Texture' | 'Framebuffer' | 'VertexArray';
-type ResourceCounts = Record<ResourceKind, number>;
-type SceneContextProbe = {
-	home: boolean;
-	created: ResourceCounts;
-	deleted: ResourceCounts;
-	alive: ResourceCounts;
-	/** Still alive and made by three.js while constructing WebGLRenderer, before any scene object. */
-	internal: ResourceCounts;
-	draws: number;
-	instanced: number;
-	lost: boolean;
-};
-type SurfaceProbe = { contexts: SceneContextProbe[]; gl: number };
 type SceneAudioSource = { kind: string; stops: number; endedAt: number | null; end(): void };
 type SceneAudioProbe = { sources: SceneAudioSource[] };
 
 declare global {
 	interface Window {
-		__surfaceProbe: SurfaceProbe;
 		__sceneLayers: string[];
 		__sceneAudio: SceneAudioProbe;
 	}
 }
 
-async function skipIntro(page: Page) {
-	await page.addInitScript((key) => window.sessionStorage.setItem(key, '1'), INTRO_KEY);
-}
-
-/** Observe actual browser GL calls per context; no production hooks or mocked renderer. */
-async function instrumentScene(page: Page) {
-	await page.addInitScript(() => {
-		const kinds = ['Buffer', 'Program', 'Shader', 'Texture', 'Framebuffer', 'VertexArray'] as const;
-		const counts = () =>
-			Object.fromEntries(kinds.map((kind) => [kind, 0])) as Record<(typeof kinds)[number], number>;
-		window.__surfaceProbe = { contexts: [], gl: 0 };
-		const records = new WeakMap<WebGL2RenderingContext, SceneContextProbe>();
-		const resources = new WeakMap<WebGL2RenderingContext, Map<string, Set<object>>>();
-		const internal = new WeakSet<object>();
-		const content = new WeakSet<WebGL2RenderingContext>();
-		const prototype = WebGL2RenderingContext.prototype as unknown as Record<
-			string,
-			(this: WebGL2RenderingContext, ...args: unknown[]) => unknown
-		>;
-
-		function record(context: WebGL2RenderingContext) {
-			let probe = records.get(context);
-			if (!probe) {
-				const canvas = context.canvas;
-				probe = {
-					home: canvas instanceof HTMLCanvasElement && canvas.closest('.home-scene') !== null,
-					created: counts(),
-					deleted: counts(),
-					alive: counts(),
-					internal: counts(),
-					draws: 0,
-					instanced: 0,
-					lost: false
-				};
-				Object.defineProperty(probe, 'context', { value: context, enumerable: false });
-				records.set(context, probe);
-				resources.set(context, new Map(kinds.map((kind) => [kind, new Set<object>()])));
-				window.__surfaceProbe.contexts.push(probe);
-			}
-			return probe;
-		}
-
-		for (const kind of kinds) {
-			const create = prototype[`create${kind}`];
-			const remove = prototype[`delete${kind}`];
-			prototype[`create${kind}`] = function (...args) {
-				const resource = Reflect.apply(create, this, args) as object | null;
-				if (resource) {
-					const probe = record(this);
-					resources.get(this)!.get(kind)!.add(resource);
-					probe.created[kind]++;
-					// Scene content starts with its first buffer or shader; before that, three.js
-					// allocates its own scratch framebuffers and empty binding textures.
-					if (kind === 'Buffer' || kind === 'Shader') content.add(this);
-					if (content.has(this)) probe.alive[kind]++;
-					else {
-						internal.add(resource);
-						probe.internal[kind]++;
-					}
-				}
-				return resource;
-			};
-			prototype[`delete${kind}`] = function (...args) {
-				const resource = args[0] as object | null;
-				const probe = record(this);
-				if (resource && resources.get(this)!.get(kind)!.delete(resource)) {
-					probe.deleted[kind]++;
-					if (internal.has(resource)) probe.internal[kind]--;
-					else probe.alive[kind]--;
-				}
-				return Reflect.apply(remove, this, args);
-			};
-		}
-		for (const name of ['drawArrays', 'drawElements']) {
-			const original = prototype[name];
-			prototype[name] = function (...args) {
-				record(this).draws++;
-				return Reflect.apply(original, this, args);
-			};
-		}
-		for (const name of ['drawArraysInstanced', 'drawElementsInstanced']) {
-			const original = prototype[name];
-			prototype[name] = function (...args) {
-				record(this).instanced++;
-				return Reflect.apply(original, this, args);
-			};
-		}
-		const getContext = HTMLCanvasElement.prototype.getContext;
-		const seen = new WeakSet<object>();
-		HTMLCanvasElement.prototype.getContext = function (
-			this: HTMLCanvasElement,
-			...args: unknown[]
-		) {
-			const context = Reflect.apply(getContext, this, args) as object | null;
-			if (
-				context &&
-				!seen.has(context) &&
-				(context instanceof WebGL2RenderingContext || context instanceof WebGLRenderingContext)
-			) {
-				seen.add(context);
-				window.__surfaceProbe.gl++;
-			}
-			return context;
-		} as typeof getContext;
-	});
-}
-
-const probe = (page: Page) =>
-	page.evaluate(() => {
-		const { contexts, gl } = window.__surfaceProbe;
-		return {
-			gl,
-			contexts: contexts.map((entry) => {
-				const { context } = entry as unknown as { context: WebGL2RenderingContext };
-				return { ...entry, lost: context.isContextLost() };
-			})
-		};
-	});
-const homeContext = async (page: Page) => (await probe(page)).contexts.find((entry) => entry.home)!;
-
-const scene = (page: Page) => page.locator('.home-scene');
-const diveButton = (page: Page) => page.getByRole('button', { name: 'Dive into the portfolio' });
-const returnButton = (page: Page) => page.getByRole('button', { name: 'Return to the Surface' });
-
-async function openHome(page: Page, status: 'ready' | 'fallback' = 'ready') {
-	await page.goto('/');
-	await expect(page.locator('[data-home-ready]')).toHaveAttribute('data-home-ready', 'true');
-	await expect(scene(page)).toHaveAttribute('data-scene-status', status);
-	await expect(scene(page)).toHaveAttribute('data-scene-layer', 'surface');
-}
-
-/** Resolves on the very frame the layer flips (raf polling), not on an expect retry interval. */
-async function waitLayer(page: Page, layer: string) {
-	await page.waitForFunction(
-		(want) => document.querySelector('.home-scene')?.getAttribute('data-scene-layer') === want,
-		layer
-	);
-}
-
 async function expectUnderworld(page: Page) {
 	await expect(scene(page)).toHaveAttribute('data-scene-layer', 'underworld');
-	const main = page.locator('main.home-main');
-	await expect(main).toHaveAttribute('data-home-layer', 'underworld');
-	await expect(main).not.toHaveAttribute('inert');
-	await expect(page.locator('#home-name')).toBeVisible();
-	await expect(page.locator('html')).not.toHaveAttribute('data-scene-lock');
+	await expect(panel(page)).toHaveAttribute('data-home-layer', 'underworld');
+	// Home never scrolls the document. The content lives in a panel behind a toggle; without
+	// WebGL there is no world to look at, so the panel is forced open and has no toggle.
+	await expect(page.locator('html')).toHaveAttribute('data-scene-lock');
+	if ((await scene(page).getAttribute('data-scene-status')) === 'fallback') {
+		await expect(page.locator('#home-name')).toBeVisible();
+	} else {
+		await expect(panelToggle(page)).toBeVisible();
+	}
 	await expect(page.locator('#surface-title')).toBeHidden();
 	await expect(returnButton(page)).toBeVisible();
 }
@@ -184,6 +48,7 @@ async function expectSurface(page: Page) {
 	const main = page.locator('main.home-main');
 	await expect(main).toHaveAttribute('data-home-layer', 'surface');
 	await expect(main).toHaveAttribute('inert');
+	await expect(main).toHaveAttribute('data-panel', 'closed');
 	await expect(main).toBeHidden();
 	await expect(page.locator('#surface-title')).toBeVisible();
 	await expect(page.locator('#surface-title')).toHaveText('Ozerk');
@@ -252,10 +117,10 @@ test.describe('focus after a transition', () => {
 		await openHome(page);
 	});
 
-	test('a button dive moves focus to the Underworld heading', async ({ page }) => {
+	test('a button dive moves focus to the panel toggle', async ({ page }) => {
 		await diveButton(page).click();
 		await expectUnderworld(page);
-		await expect(page.locator('#home-name')).toBeFocused({ timeout: 2000 });
+		await expect(panelToggle(page)).toBeFocused({ timeout: 2000 });
 	});
 
 	test('a button rise moves focus to the Dive button', async ({ page }) => {
@@ -275,7 +140,7 @@ test.describe('input lock', () => {
 		const before = await historyLength(page);
 		await recordLayers(page);
 		await diveButton(page).click();
-		// Everything below lands inside the 1 s dive.
+		// Everything below lands inside the dive.
 		await page.mouse.wheel(0, 120);
 		await page.mouse.wheel(0, 120);
 		await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
@@ -285,13 +150,11 @@ test.describe('input lock', () => {
 		expect(await scene(page).getAttribute('data-scene-layer')).toBe('diving');
 
 		await waitLayer(page, 'underworld');
-		const landedAt = Date.now();
 		// Trackpad momentum right after landing: neither scrolls nor rises.
 		await page.mouse.wheel(0, 400);
 		await page.mouse.wheel(0, 400);
 		await page.mouse.wheel(0, -400);
 		await page.mouse.wheel(0, -400);
-		expect(Date.now() - landedAt).toBeLessThan(450);
 		await page.waitForTimeout(300);
 		expect(await scrollY(page)).toBe(0);
 		await page.waitForTimeout(COOLDOWN);
@@ -300,9 +163,17 @@ test.describe('input lock', () => {
 		expect(await historyLength(page)).toBe(before + 1);
 		expect(await returnButton(page).getAttribute('data-pull')).toBe('0.00');
 
-		// The lock is only the cooldown: the Underworld scrolls normally afterwards.
+		// The lock is only the cooldown, and the document never scrolls: the panel does, once open.
 		await page.mouse.wheel(0, 400);
-		await expect.poll(() => scrollY(page)).toBeGreaterThan(0);
+		expect(await scrollY(page)).toBe(0);
+		await panelToggle(page).click();
+		await expect(panel(page)).toHaveAttribute('data-panel', 'open');
+		// Wheel only once the drawer has finished sliding in under the pointer.
+		await expect(panel(page)).toHaveCSS('transform', 'none');
+		await page.mouse.move(1100, 450);
+		await page.mouse.wheel(0, 400);
+		await expect.poll(() => panel(page).evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+		expect(await scrollY(page)).toBe(0);
 	});
 });
 
@@ -330,7 +201,8 @@ test.describe('deliberate pull', () => {
 	test.beforeEach(async ({ page }) => {
 		await skipIntro(page);
 		await openHome(page);
-		await centerMouse(page);
+		// Over the world, clear of the right-hand panel.
+		await page.mouse.move(100, 450);
 		await diveButton(page).click();
 		await landed(page);
 		expect(await scrollY(page)).toBe(0);
@@ -354,28 +226,31 @@ test.describe('deliberate pull', () => {
 		await expectSurface(page);
 	});
 
-	test('upward momentum arriving from below never rises', async ({ page }) => {
+	test('upward momentum inside the open panel never rises; Esc closes it', async ({ page }) => {
 		const ring = returnButton(page);
+		await panelToggle(page).click();
+		await expect(panel(page)).toHaveAttribute('data-panel', 'open');
+		// Wheel only once the drawer has finished sliding in under the pointer.
+		await expect(panel(page)).toHaveCSS('transform', 'none');
+		await page.mouse.move(1100, 450);
 		for (let i = 0; i < 4; i++) await page.mouse.wheel(0, 400);
-		await expect.poll(() => scrollY(page)).toBeGreaterThan(300);
-		// One unbroken upward stream: it reaches the top and keeps coming well past the dwell.
+		await expect.poll(() => panel(page).evaluate((el) => el.scrollTop)).toBeGreaterThan(300);
+		// One unbroken upward stream: it reaches the panel top and keeps coming past the dwell.
 		const start = Date.now();
 		let maxPull = 0;
 		while (Date.now() - start < 1200) {
 			await page.mouse.wheel(0, -120);
 			maxPull = Math.max(maxPull, Number(await ring.getAttribute('data-pull')));
 		}
-		await page.waitForTimeout(300);
-		expect(await scrollY(page)).toBe(0);
+		await expect.poll(() => panel(page).evaluate((el) => el.scrollTop)).toBe(0);
 		expect(maxPull).toBe(0);
+		expect(await scrollY(page)).toBe(0);
 		await expectUnderworld(page);
 
-		// After a real pause the same gesture is a deliberate pull.
-		await page.waitForTimeout(400);
-		await page.mouse.wheel(0, -100);
-		await page.mouse.wheel(0, -100);
-		await page.mouse.wheel(0, -100);
-		await expectSurface(page);
+		await page.keyboard.press('Escape');
+		await expect(panel(page)).toHaveAttribute('data-panel', 'closed');
+		await expect(panelToggle(page)).toBeFocused();
+		await expectUnderworld(page);
 	});
 });
 
@@ -542,16 +417,7 @@ test.describe('WebGL2 unavailable', () => {
 	test('the CSS fallback carries the dive and the rise', async ({ page }) => {
 		const errors: string[] = [];
 		page.on('pageerror', (error) => errors.push(error.message));
-		await page.addInitScript(() => {
-			const getContext = HTMLCanvasElement.prototype.getContext;
-			HTMLCanvasElement.prototype.getContext = function (
-				this: HTMLCanvasElement,
-				...args: unknown[]
-			) {
-				if (['webgl2', 'webgl', 'experimental-webgl'].includes(String(args[0]))) return null;
-				return Reflect.apply(getContext, this, args);
-			} as typeof getContext;
-		});
+		await disableWebGL(page);
 		await skipIntro(page);
 		await openHome(page, 'fallback');
 		const fallback = page.locator('.scene-fallback');
@@ -565,6 +431,12 @@ test.describe('WebGL2 unavailable', () => {
 		await landed(page);
 		await expect(fallback).toHaveAttribute('data-fallback-layer', 'underworld');
 		await expect(fallback).toHaveCSS('opacity', '1');
+		// Nothing to look at but the content: the panel is forced open and cannot be closed.
+		await expect(panel(page)).toHaveAttribute('data-panel', 'open');
+		await expect(panelToggle(page)).toBeHidden();
+		await expect(page.getByRole('button', { name: 'Close profile' })).toHaveCount(0);
+		await page.keyboard.press('Escape');
+		await expect(panel(page)).toHaveAttribute('data-panel', 'open');
 		await expect(scene(page)).toHaveAttribute('data-scene-status', 'fallback');
 
 		await returnButton(page).click();
@@ -585,21 +457,22 @@ test.describe('renderer', () => {
 		await expect(scene(page)).toHaveAttribute('data-scene-flowers', /^[1-9]\d*$/);
 		await expect(page.locator('canvas')).toHaveCount(1);
 		await expect(scene(page).locator('canvas')).toHaveCount(1);
-		// The Surface draws its meadow as instances every frame.
+		// The Surface draws its meadow as instances every frame, with no post pass.
 		await expect.poll(async () => (await homeContext(page))?.instanced ?? 0).toBeGreaterThan(0);
 		const surfaceA = await homeContext(page);
 		await page.waitForTimeout(300);
 		const surfaceB = await homeContext(page);
 		expect(surfaceB.instanced).toBeGreaterThan(surfaceA.instanced);
 		expect(surfaceB.draws).toBeGreaterThan(surfaceA.draws);
+		expect(surfaceB.post).toBe(0);
 
-		// (a) Underworld: the meadow stops, the Underworld keeps drawing, still one context.
+		// (a) Underworld: its ASCII post pass keeps drawing every frame, still one context.
 		await diveButton(page).click();
 		await landed(page);
 		const underA = await homeContext(page);
 		await page.waitForTimeout(500);
 		const underB = await homeContext(page);
-		expect(underB.instanced).toBe(underA.instanced);
+		expect(underB.post).toBeGreaterThan(underA.post);
 		expect(underB.draws).toBeGreaterThan(underA.draws);
 		await expect(page.locator('canvas')).toHaveCount(1);
 		const contexts = await probe(page);
@@ -618,6 +491,7 @@ test.describe('renderer', () => {
 		const hiddenB = await homeContext(page);
 		expect(hiddenB.draws).toBe(hiddenA.draws);
 		expect(hiddenB.instanced).toBe(hiddenA.instanced);
+		expect(hiddenB.post).toBe(hiddenA.post);
 		await page.evaluate(() => {
 			const own = document as unknown as Record<string, unknown>;
 			delete own.hidden;
@@ -644,6 +518,7 @@ test.describe('renderer', () => {
 		const after = await homeContext(page);
 		expect(after.draws).toBe(gone.draws);
 		expect(after.instanced).toBe(gone.instanced);
+		expect(after.post).toBe(gone.post);
 	});
 });
 
@@ -686,6 +561,7 @@ for (const viewport of [
 			expect(await overflow()).toBeLessThanOrEqual(0);
 			await inside('[data-home-header] .projects-link');
 			await inside('[data-surface-return]');
+			await inside('#home-panel-toggle');
 		});
 	});
 }

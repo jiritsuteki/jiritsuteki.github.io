@@ -11,12 +11,25 @@
 		revealed: boolean;
 		visible: boolean;
 		fade: number;
+		/** A late transition: the CSS fallback covers the canvas until the layer is drawn. */
+		hold?: boolean;
 		reducedMotion: boolean;
 		oncontroller?: (controller: HomeSceneController | null) => void;
+		/** Reports the scene status upward ('fallback' = no WebGL, lost context or failed layer). */
+		onstatus?: (status: SceneStatus | 'loading') => void;
 	}
 
-	let { layer, initialLayer, revealed, visible, fade, reducedMotion, oncontroller }: Props =
-		$props();
+	let {
+		layer,
+		initialLayer,
+		revealed,
+		visible,
+		fade,
+		hold = false,
+		reducedMotion,
+		oncontroller,
+		onstatus
+	}: Props = $props();
 	let container: HTMLDivElement;
 	let canvas: HTMLCanvasElement;
 	let status = $state<SceneStatus | 'loading'>('loading');
@@ -27,6 +40,10 @@
 	const fallbackLayer = $derived(
 		layer === 'underworld' || layer === 'rising' ? 'underworld' : 'surface'
 	);
+
+	$effect(() => {
+		onstatus?.(status);
+	});
 
 	$effect(() => {
 		const reduced = reducedMotion;
@@ -78,12 +95,12 @@
 	<div
 		class="scene-fallback"
 		data-fallback-layer={fallbackLayer}
-		style:opacity={!live && (visible || !revealed) ? 1 : 0}
+		style:opacity={(!live && (visible || !revealed)) || (live && revealed && hold) ? 1 : 0}
 	>
 		<span class="fallback-stars"></span>
 		<span class="fallback-meadow"></span>
 	</div>
-	<canvas bind:this={canvas} style:opacity={revealed && visible && live ? 1 : 0}></canvas>
+	<canvas bind:this={canvas} style:opacity={revealed && visible && live && !hold ? 1 : 0}></canvas>
 </div>
 
 <style>

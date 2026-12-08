@@ -25,12 +25,12 @@ body {
 	background-repeat: no-repeat;
 }
 
-/* Home Surface and layer transitions: the document itself never scrolls. */
+/* Home (every layer): the document itself never scrolls; the content panel scrolls inside. */
 html[data-scene-lock] {
 	overflow: hidden;
 	scroll-behavior: auto;
 }
-/* The rise pull at the top of the Underworld must not become pull-to-refresh. */
+/* The rise pull over the Underworld must not become pull-to-refresh. */
 html[data-home-scene] {
 	overscroll-behavior-y: none;
 }

@@ -61,6 +61,8 @@ void main() {
 
 export const FLOWER_FRAGMENT = /* glsl */ `
 uniform vec3 uHaze;
+uniform vec3 uFog;
+uniform float uSink;
 
 varying vec2 vUv;
 varying vec3 vColor;
@@ -97,6 +99,8 @@ void main() {
 	}
 
 	col = mix(col, uHaze, vFog * 0.82);
+	// Dive sink: the meadow paints itself into the valley fog colour, far flowers first.
+	col = mix(col, uFog, clamp((uSink - (1.0 - vFog) * 0.5) * 2.0, 0.0, 1.0));
 	alpha *= vAlpha;
 	if (alpha < 0.01) discard;
 	gl_FragColor = vec4(col, alpha);
@@ -116,6 +120,8 @@ export const SKY_FRAGMENT = /* glsl */ `
 uniform vec3 uTop;
 uniform vec3 uHorizon;
 uniform vec3 uGround;
+uniform vec3 uFog;
+uniform float uSink;
 varying vec3 vDir;
 void main() {
 	float e = vDir.y;
@@ -123,6 +129,8 @@ void main() {
 	// A thin luminous mist hugging the skyline, like moonlit haze over a meadow.
 	sky += uHorizon * 0.9 * exp(-pow((e - 0.012) * 38.0, 2.0));
 	vec3 col = mix(uGround, sky, smoothstep(-0.05, 0.01, e));
+	// The sky is the farthest thing: it reaches the valley fog colour first.
+	col = mix(col, uFog, clamp(uSink * 1.5, 0.0, 1.0));
 	gl_FragColor = vec4(col, 1.0);
 }
 `;
@@ -130,11 +138,12 @@ void main() {
 export const STAR_VERTEX = /* glsl */ `
 uniform float uTime;
 uniform float uPixelRatio;
+uniform float uSink;
 attribute float aGlow;
 varying float vGlow;
 void main() {
 	vec4 view = modelViewMatrix * vec4(position, 1.0);
-	vGlow = aGlow * (0.75 + 0.25 * sin(uTime * 0.7 + aGlow * 40.0));
+	vGlow = aGlow * (0.75 + 0.25 * sin(uTime * 0.7 + aGlow * 40.0)) * (1.0 - uSink);
 	gl_PointSize = (1.0 + aGlow * 2.2) * uPixelRatio;
 	gl_Position = projectionMatrix * view;
 }
@@ -146,5 +155,20 @@ void main() {
 	float r = length(gl_PointCoord - 0.5);
 	float a = (1.0 - smoothstep(0.2, 0.5, r)) * vGlow;
 	gl_FragColor = vec4(vec3(1.0), a);
+}
+`;
+
+/** Full-screen fog cover for the end of the dive: alpha reaches exactly 1 at uSink = 1. */
+export const FOG_COVER_VERTEX = /* glsl */ `
+void main() {
+	gl_Position = vec4(position.xy, 0.0, 1.0);
+}
+`;
+
+export const FOG_COVER_FRAGMENT = /* glsl */ `
+uniform vec3 uFog;
+uniform float uSink;
+void main() {
+	gl_FragColor = vec4(uFog, smoothstep(0.6, 1.0, uSink));
 }
 `;

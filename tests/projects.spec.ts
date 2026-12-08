@@ -1,14 +1,13 @@
 import { expect, test, type Page } from '@playwright/test';
+import { diveAndOpenPanel } from './helpers';
 
 const slatGraph = '/demos/slat-graph/index.html';
 const internship =
 	'Completed a three-month internship, gaining experience in software development and basic banking operations.';
 
-/** The profile content lives in the Underworld layer, reached by the Surface's Dive button. */
+/** The profile content lives in the Underworld's right-hand panel, behind its toggle. */
 async function dive(page: Page, gesture: 'click' | 'tap' = 'click') {
-	const button = page.getByRole('button', { name: 'Dive into the portfolio', exact: true });
-	await (gesture === 'tap' ? button.tap() : button.click());
-	await expect(page.locator('main')).toHaveAttribute('data-home-layer', 'underworld');
+	await diveAndOpenPanel(page, gesture);
 }
 
 async function home(page: Page) {
@@ -98,7 +97,7 @@ test('Experiences contains the exact description followed by independent left-al
 	await page.screenshot({ path: '.test-results/experiences-v3-desktop.png' });
 });
 
-test('desktop Surface and Underworld titles are centered, single and clear of the top bar', async ({
+test('desktop Surface title is centered; the Underworld name heads the drawer; both single and clear of the top bar', async ({
 	page
 }) => {
 	await page.goto('/');
@@ -123,9 +122,16 @@ test('desktop Surface and Underworld titles are centered, single and clear of th
 	await dive(page);
 	await expect(ozerkHeading(page)).toHaveCount(1);
 	await expect(ozerkHeading(page)).toHaveAttribute('id', 'home-name');
+	// The name now heads the right-hand drawer: inside its box, below the top bar.
 	const title = await ozerkHeading(page).boundingBox();
-	expect(Math.abs(title!.x + title!.width / 2 - 720)).toBeLessThan(4);
+	const drawer = await page.locator('main.home-main').boundingBox();
+	expect(title!.x).toBeGreaterThanOrEqual(drawer!.x);
+	expect(title!.x + title!.width).toBeLessThanOrEqual(drawer!.x + drawer!.width);
+	expect(title!.y).toBeGreaterThanOrEqual(drawer!.y);
 	expect(header!.y + header!.height).toBeLessThan(title!.y);
+	expect(
+		await page.locator('main.home-main').evaluate((el) => el.scrollWidth - el.clientWidth)
+	).toBeLessThanOrEqual(0);
 	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(1440);
 	await page.screenshot({ path: '.test-results/home-v3-underworld-hero.png' });
 });

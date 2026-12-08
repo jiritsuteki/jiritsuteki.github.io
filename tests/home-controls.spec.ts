@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { diveAndOpenPanel } from './helpers';
 
 declare global {
 	interface Window {
@@ -6,11 +7,9 @@ declare global {
 	}
 }
 
-/** The profile content lives in the Underworld layer, reached by the Surface's Dive button. */
+/** The profile content lives in the Underworld's right-hand panel, behind its toggle. */
 async function dive(page: Page, gesture: 'click' | 'tap' = 'click') {
-	const button = page.getByRole('button', { name: 'Dive into the portfolio', exact: true });
-	await (gesture === 'tap' ? button.tap() : button.click());
-	await expect(page.locator('main')).toHaveAttribute('data-home-layer', 'underworld');
+	await diveAndOpenPanel(page, gesture);
 }
 
 async function readyHome(page: Page) {

@@ -1,10 +1,26 @@
 import { WebGLRenderer } from 'three';
 import { flowerCount } from './flower-geometry';
 import { createSurfaceLayer, NIGHT, type SurfaceLayer } from './surface';
+import { TIMING } from './timing';
 import type { LayerId, PointerState, SceneLayer, TransitionDirection } from './types';
 
 export type { LayerId, SceneLayer } from './types';
 export type SceneStatus = 'ready' | 'paused' | 'fallback';
+/**
+ * How a colour-matched transition ended. `done`: both halves played. `late`: the next layer was
+ * not ready within `holdMax`; the canvas keeps holding the fog and switches by itself once the
+ * layer arrives. `failed`: the layer could not be built (status becomes 'fallback').
+ */
+export type TransitionResult = 'done' | 'late' | 'failed';
+
+export interface TransitionOptions {
+	/** The current layer plays setTransition(0 → 1, 'out') over this. */
+	outMs: number;
+	/** The next layer plays setTransition(1 → 0, 'in') over this. */
+	inMs: number;
+	/** Longest wait in the fog for the next layer's chunk and init (default TIMING.holdMax). */
+	holdMax?: number;
+}
 
 export interface HomeSceneOptions {
 	initialLayer: LayerId;
@@ -19,10 +35,13 @@ export interface HomeSceneController {
 	show(layer: LayerId): Promise<boolean>;
 	/** Load a layer ahead of time without drawing it. */
 	preload(layer: LayerId): Promise<boolean>;
-	/** Surface → camera falls into the meadow over `ms`. */
-	dive(ms: number): void;
-	/** Shows the Surface at its dived pose and plays the dive backwards over `ms`. */
-	rise(ms: number): Promise<boolean>;
+	/**
+	 * Two-layer transition with a colour-matched swap: the current layer sinks into the shared
+	 * fog colour (p 0 → 1, 'out'), the canvas holds that flat colour until `to` is ready, then
+	 * `to` emerges from the same colour (p 1 → 0, 'in'). Both layers paint the identical colour
+	 * at p = 1, so the swap itself is invisible. Not used under reduced motion (CSS fade there).
+	 */
+	transition(to: LayerId, options: TransitionOptions): Promise<TransitionResult>;
 	setPointer(x: number, y: number, active?: boolean): void;
 	setReducedMotion(reduced: boolean): void;
 	dispose(): void;
@@ -35,6 +54,7 @@ type Tween = {
 	dir: TransitionDirection;
 	start: number;
 	duration: number;
+	done?: () => void;
 };
 
 /**
@@ -83,6 +103,15 @@ export function createHomeScene(
 	let status: SceneStatus | null = null;
 	let showTicket = 0;
 	let surface: SurfaceLayer | null = null;
+	let transitionTicket = 0;
+	let holding = false;
+	// Dev-only frame meter (`?fps`); this branch is dropped from production builds.
+	let meter: { frame(now: number, cpuMs: number): void; dispose(): void } | null = null;
+	if (import.meta.env.DEV && new URLSearchParams(window.location.search).has('fps')) {
+		void import('./dev-fps').then(({ createFpsMeter }) => {
+			if (!disposed) meter = createFpsMeter(() => ({ layer: active, calls: gl.info.render.calls }));
+		});
+	}
 
 	function setStatus(next: SceneStatus) {
 		if (status === next) return;
@@ -95,7 +124,7 @@ export function createHomeScene(
 			surface = createSurfaceLayer({ flowers });
 			return Promise.resolve(surface);
 		}
-		return import('./underworld-placeholder').then((module) => module.createUnderworldLayer());
+		return import('./underworld').then((module) => module.createUnderworldLayer());
 	}
 
 	function ensure(id: LayerId): Promise<SceneLayer | null> {
@@ -138,7 +167,11 @@ export function createHomeScene(
 		if (!tween) return;
 		const t = tween.duration > 0 ? Math.min(1, (now - tween.start) / tween.duration) : 1;
 		setTransition(tween.layer, tween.from + (tween.to - tween.from) * t, tween.dir);
-		if (t >= 1) tween = null;
+		if (t >= 1) {
+			const done = tween.done;
+			tween = null;
+			done?.();
+		}
 	}
 
 	function draw(dt: number) {
@@ -156,8 +189,10 @@ export function createHomeScene(
 		const dt = last ? Math.min(0.05, Math.max(0.001, (now - last) / 1000)) : 1 / 60;
 		last = now;
 		if (!reduced) time += dt;
+		const cpu = meter ? performance.now() : 0;
 		draw(dt);
-		if (!reduced || tween) raf = requestAnimationFrame(frame);
+		meter?.frame(now, performance.now() - cpu);
+		if (!reduced || tween || holding) raf = requestAnimationFrame(frame);
 		else last = 0;
 	}
 
@@ -263,40 +298,70 @@ export function createHomeScene(
 		get flowers() {
 			return surface?.flowerCount ?? 0;
 		},
-		show,
+		show(id) {
+			// A plain show (reduced motion, fallback) presents the layer at rest: a layer left at
+			// p = 1 by an earlier canvas transition would otherwise stay flat fog.
+			transitionTicket++;
+			tween = null;
+			holding = false;
+			setTransition(id, 0, 'in');
+			return show(id);
+		},
 		preload(id) {
 			return ensure(id).then((layer) => layer !== null);
 		},
-		dive(ms) {
-			if (active !== 'surface') return;
-			tween = {
-				layer: 'surface',
-				from: transitions.get('surface') ?? 0,
-				to: 1,
-				dir: 'out',
-				start: performance.now(),
-				duration: reduced ? 0 : ms
-			};
-			if (reduced) draw(0);
+		async transition(to, { outMs, inMs, holdMax = TIMING.holdMax }) {
+			const ticket = ++transitionTicket;
+			const from = active;
+			const current = () => !disposed && ticket === transitionTicket;
+			// Fetch and initialise the next layer while the current one plays out.
+			const next = ensure(to);
+			const play = (id: LayerId, p0: number, p1: number, dir: TransitionDirection, ms: number) =>
+				new Promise<void>((resolve) => {
+					setTransition(id, p0, dir);
+					tween = {
+						layer: id,
+						from: p0,
+						to: p1,
+						dir,
+						start: performance.now(),
+						duration: reduced ? 0 : ms,
+						done: resolve
+					};
+					draw(0);
+					wake();
+				});
+			if (from !== to && layers.has(from)) {
+				await play(from, transitions.get(from) ?? 0, 1, 'out', outMs);
+			}
+			if (!current()) return 'failed';
+			// Hold the flat fog frame while the next layer finishes loading.
+			holding = true;
 			wake();
-		},
-		rise(ms) {
-			// The Surface waits at its dived pose, then plays the dive backwards.
-			setTransition('surface', 1, 'in');
-			return show('surface').then((shown) => {
-				if (!shown) return false;
-				tween = {
-					layer: 'surface',
-					from: 1,
-					to: 0,
-					dir: 'in',
-					start: performance.now(),
-					duration: reduced ? 0 : ms
-				};
-				draw(0);
-				wake();
-				return true;
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			const late = new Promise<'late'>((resolve) => {
+				timer = setTimeout(() => resolve('late'), holdMax);
 			});
+			const layer = await Promise.race([next, late]);
+			clearTimeout(timer);
+			holding = false;
+			if (!current()) return 'failed';
+			if (layer === 'late') {
+				// Keep the fog on screen; show() swaps the layer in by itself once it arrives.
+				setTransition(to, 1, 'in');
+				void show(to).then((shown) => {
+					if (shown && current()) void play(to, 1, 0, 'in', inMs);
+				});
+				return 'late';
+			}
+			if (!layer) {
+				await show(to);
+				return 'failed';
+			}
+			setTransition(to, 1, 'in');
+			if (!(await show(to)) || !current()) return 'failed';
+			await play(to, 1, 0, 'in', inMs);
+			return current() ? 'done' : 'failed';
 		},
 		setPointer(x, y, isActive = true) {
 			pointer.x = Math.max(-1, Math.min(1, x));
@@ -318,6 +383,9 @@ export function createHomeScene(
 			disposed = true;
 			cancelAnimationFrame(raf);
 			raf = 0;
+			tween = null;
+			meter?.dispose();
+			meter = null;
 			observer.disconnect();
 			intersection.disconnect();
 			window.removeEventListener('pointermove', onPointerMove);

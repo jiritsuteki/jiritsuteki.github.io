@@ -77,7 +77,9 @@ try {
 	await page.locator('[data-surface-overlay]').waitFor({ state: 'visible' });
 	assert.equal((await page.locator('#surface-title').textContent()).trim(), 'Ozerk');
 	await page.getByRole('button', { name: 'Dive into the portfolio', exact: true }).click();
-	await page.locator('main[data-home-layer="underworld"]').waitFor();
+	await page.locator('main[data-home-layer="underworld"]').waitFor({ state: 'attached' });
+	// The content panel starts closed in the valley; its Profile toggle opens it.
+	await page.locator('#home-panel-toggle').click();
 	await page.locator('#home-name').waitFor({ state: 'visible' });
 	for (const notice of ['THIRD_PARTY_NOTICES.txt', 'THIRD_PARTY_DEPENDENCIES.md', '.nojekyll']) {
 		const response = await page.request.get(`${origin}${mount}/${notice}`);
@@ -101,7 +103,9 @@ try {
 	await page.locator('[data-home-ready="true"]').waitFor();
 	assert.equal(await page.getByText('Click to enter!', { exact: true }).count(), 0);
 	// The session remembers the Underworld left for Projects, so its link is reachable again.
-	await page.locator('main[data-home-layer="underworld"]').waitFor();
+	await page.locator('main[data-home-layer="underworld"]').waitFor({ state: 'attached' });
+	// The panel preference (open) is remembered for the session.
+	await page.locator('main[data-panel="open"]').waitFor();
 	await page.getByRole('link', { name: 'View Projects' }).click();
 	await page.locator('[data-experience-ready="true"]').waitFor();
 	assert.equal(new URL(page.url()).pathname, `${mount}/projects/`);

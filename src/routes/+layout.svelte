@@ -83,7 +83,8 @@
 		inert={transitioning}
 	>
 		{@render children()}
-		{#if page.route.id !== '/projects'}
+		<!-- Home renders its footer inside the content panel. -->
+		{#if page.route.id !== '/projects' && page.route.id !== '/'}
 			<Footer />
 		{/if}
 	</div>

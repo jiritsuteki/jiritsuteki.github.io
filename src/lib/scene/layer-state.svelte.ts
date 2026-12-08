@@ -1,34 +1,39 @@
 import { pushState, replaceState } from '$app/navigation';
 import { page } from '$app/state';
+import type { TransitionResult } from './home-scene';
+import { DIVE, RISE, TIMING } from './timing';
 import type { LayerId } from './types';
 
 export type HomeLayer = 'surface' | 'diving' | 'underworld' | 'rising';
 
 export const LAYER_KEY = 'ozerk.home-layer.v1';
-
-/** Milliseconds. Dive and rise each take ~1 s; input stays locked for the transition. */
-export const LAYER_TIMING = {
-	dive: 1000,
-	camera: 800,
-	blackout: 700,
-	fadeOut: 300,
-	rise: 1000,
-	riseSwap: 300,
-	cooldown: 600,
-	reducedFade: 220
-} as const;
+/** 'open' | 'closed'. Absent = the visitor has not reached the Underworld yet this session. */
+export const PANEL_KEY = 'ozerk.home-panel.v1';
 
 export interface LayerHooks {
-	/** Surface camera falls into the meadow. */
-	dive(ms: number): void;
-	/** Surface shown at its dived pose, then rewound. Resolves once it is on the canvas. */
-	rise(ms: number): Promise<unknown> | void;
+	/**
+	 * Colour-matched canvas transition to `to`. `undefined` = no canvas controller (no WebGL,
+	 * lost context, failed chunk): the layer state then runs the CSS fade instead.
+	 */
+	transition(
+		to: LayerId,
+		timing: { outMs: number; inMs: number }
+	): Promise<TransitionResult> | undefined;
 	/** Resolves once the layer is the one being drawn (its chunk may still be loading). */
 	show(layer: LayerId): Promise<unknown> | void;
+	/** Resolves once the layer is built and initialised (used after a `late` transition). */
+	ready?(layer: LayerId): Promise<unknown> | void;
 	sound(): void;
-	scrollTop(): void;
 	/** A transition finished; the page restores keyboard focus here. */
 	settled?(layer: LayerId): void;
+}
+
+/** A request to open the content panel (and optionally scroll it to a section). */
+export interface PanelRequest {
+	seq: number;
+	section: string | null;
+	/** Move keyboard focus into the panel once it is open. */
+	focus: boolean;
 }
 
 export function readStoredLayer(): LayerId {
@@ -47,6 +52,23 @@ function storeLayer(layer: LayerId) {
 	}
 }
 
+function readPanel(): 'open' | 'closed' | null {
+	try {
+		const value = window.sessionStorage.getItem(PANEL_KEY);
+		return value === 'open' || value === 'closed' ? value : null;
+	} catch {
+		return null;
+	}
+}
+
+function storePanel(open: boolean) {
+	try {
+		window.sessionStorage.setItem(PANEL_KEY, open ? 'open' : 'closed');
+	} catch {
+		// Without storage the panel starts closed on the next arrival.
+	}
+}
+
 const wantsUnderworld = () => page.state.layer === 'underworld';
 
 /**
@@ -54,16 +76,25 @@ const wantsUnderworld = () => page.state.layer === 'underworld';
  * History is the source of truth: diving pushes one shallow entry (only when the current entry
  * is not already the Underworld), rising goes `history.back()` over the entry we pushed, so
  * repeated cycles never grow the stack. Browser Back from the Underworld therefore rises.
+ *
+ * The content panel is part of the Underworld: it can only be shown while the Underworld is
+ * settled, and its open/closed preference survives dives and rises (session storage).
  */
 export class HomeLayerState {
 	layer = $state<HomeLayer>('surface');
 	/** Target opacity of the scene (canvas or CSS fallback) and how fast to get there. */
 	sceneVisible = $state(true);
 	sceneFade = $state(800);
+	/** A `late` transition: the CSS fallback covers the canvas until the layer is drawn. */
+	sceneHold = $state(false);
 	/** Rise-gesture progress for the ↑ Surface ring, 0..1. */
 	pull = $state(0);
-	/** The Underworld content is fading out ahead of a rise (before history moves). */
-	exiting = $state(false);
+	/** The visitor's panel preference (shown only in the settled Underworld). */
+	panelOpen = $state(false);
+	/** Latest open request; the panel scrolls/focuses when its `seq` changes. */
+	panelRequest = $state<PanelRequest | null>(null);
+	/** First Underworld arrival this session: the panel toggle gets one quiet pulse. */
+	attention = $state(false);
 
 	#hooks: LayerHooks;
 	#reduced: () => boolean;
@@ -73,6 +104,9 @@ export class HomeLayerState {
 	#ownsEntry = false;
 	#synced = false;
 	#disposed = false;
+	#riseAsked = false;
+	#ticket = 0;
+	#requests = 0;
 
 	constructor(hooks: LayerHooks, reduced: () => boolean) {
 		this.#hooks = hooks;
@@ -92,12 +126,19 @@ export class HomeLayerState {
 		return this.settled && performance.now() < this.#coolUntil;
 	}
 
+	/** The panel is on screen: settled Underworld and the visitor wants it open. */
+	get panelShown() {
+		return this.layer === 'underworld' && this.panelOpen;
+	}
+
 	/** Restores the layer the visitor left (shallow state, else session storage). */
 	start() {
 		const initial: LayerId =
 			wantsUnderworld() || readStoredLayer() === 'underworld' ? 'underworld' : 'surface';
 		this.layer = initial;
+		this.panelOpen = readPanel() === 'open';
 		storeLayer(initial);
+		if (initial === 'underworld') this.#arrive();
 		if (initial === 'underworld' && wantsUnderworld()) this.#synced = true;
 		else {
 			// Mark this entry with the layer actually shown. After a reload SvelteKit starts with an
@@ -127,32 +168,27 @@ export class HomeLayerState {
 	}
 
 	requestRise() {
-		if (!this.#synced || !this.idle || this.layer !== 'underworld' || this.exiting) return false;
+		if (!this.#synced || !this.idle || this.layer !== 'underworld' || this.#riseAsked) return false;
 		this.pull = 0;
-		// Fade the content first: going back restores the Surface entry's scroll (0, 0) at once,
-		// which would otherwise show as a jump.
-		this.exiting = true;
-		this.#later(
-			() => {
-				if (this.#ownsEntry && wantsUnderworld()) {
-					// popstate updates page.state; the page's effect calls reconcile().
-					this.#ownsEntry = false;
-					history.back();
-					this.#later(() => {
-						// Safety net if the popstate never arrives (e.g. history was altered elsewhere).
-						if (this.layer === 'underworld' && wantsUnderworld()) {
-							replaceState('', {});
-							this.reconcile();
-						}
-						this.exiting = false;
-					}, 700);
-				} else {
+		// The document never scrolls on home, so history can move at once (no pre-fade needed).
+		this.#riseAsked = true;
+		if (this.#ownsEntry && wantsUnderworld()) {
+			// popstate updates page.state; the page's effect calls reconcile().
+			this.#ownsEntry = false;
+			history.back();
+			this.#later(() => {
+				// Safety net if the popstate never arrives (e.g. history was altered elsewhere).
+				if (this.layer === 'underworld' && wantsUnderworld()) {
 					replaceState('', {});
 					this.reconcile();
 				}
-			},
-			this.#reduced() ? 0 : 180
-		);
+				this.#riseAsked = false;
+			}, 700);
+		} else {
+			replaceState('', {});
+			this.reconcile();
+			this.#riseAsked = false;
+		}
 		return true;
 	}
 
@@ -178,8 +214,27 @@ export class HomeLayerState {
 		this.pull = this.layer === 'underworld' ? Math.max(0, Math.min(1, value)) : 0;
 	}
 
+	/** Opens or closes the panel and remembers the choice for this session. */
+	setPanel(open: boolean) {
+		this.panelOpen = open;
+		this.attention = false;
+		storePanel(open);
+	}
+
+	/**
+	 * Opens the panel, optionally scrolled to `#sectionId` (Phase 4 stops use this).
+	 * Only in the Underworld; returns false elsewhere.
+	 */
+	openPanel(sectionId?: string, focus = true) {
+		if (this.layer !== 'underworld') return false;
+		this.setPanel(true);
+		this.panelRequest = { seq: ++this.#requests, section: sectionId ?? null, focus };
+		return true;
+	}
+
 	dispose() {
 		this.#disposed = true;
+		this.#ticket++;
 		for (const timer of this.#timers) clearTimeout(timer);
 		this.#timers = [];
 	}
@@ -192,10 +247,20 @@ export class HomeLayerState {
 		this.#timers.push(timer);
 	}
 
+	/** First arrival this session: closed panel by default plus one pulse on its toggle. */
+	#arrive() {
+		if (readPanel() !== null) return;
+		storePanel(false);
+		this.panelOpen = false;
+		this.attention = !this.#reduced();
+	}
+
 	#settle(layer: LayerId) {
 		this.layer = layer;
-		this.#coolUntil = performance.now() + LAYER_TIMING.cooldown;
-		this.#later(() => this.reconcile(), LAYER_TIMING.cooldown + 5);
+		this.#coolUntil = performance.now() + TIMING.cooldown;
+		this.#later(() => this.reconcile(), TIMING.cooldown + 5);
+		if (layer === 'underworld') this.#arrive();
+		else this.attention = false;
 		this.#hooks.settled?.(layer);
 	}
 
@@ -209,53 +274,69 @@ export class HomeLayerState {
 	}
 
 	#dive() {
-		const t = LAYER_TIMING;
-		const reduced = this.#reduced();
 		this.layer = 'diving';
 		this.pull = 0;
 		// Saved now, so leaving for Projects mid-transition returns to where the visitor went.
 		storeLayer('underworld');
-		this.#hooks.sound();
-		if (reduced) {
-			this.sceneFade = t.reducedFade;
-			this.sceneVisible = false;
-			this.#later(() => {
-				this.#hooks.scrollTop();
-				this.#reveal(this.#hooks.show('underworld'), t.reducedFade);
-				this.#settle('underworld');
-			}, t.reducedFade);
-			return;
-		}
-		this.#hooks.dive(t.camera);
-		this.#later(() => {
-			this.sceneFade = t.dive - t.blackout;
-			this.sceneVisible = false;
-		}, t.blackout);
-		this.#later(() => {
-			this.#hooks.scrollTop();
-			this.#reveal(this.#hooks.show('underworld'), 600);
-			this.#settle('underworld');
-		}, t.dive);
+		const canvas = this.#transition('underworld');
+		// The swoop peaks at the swap; the CSS paths play it at once.
+		if (canvas) this.#later(() => this.#hooks.sound(), TIMING.swoopDelay);
+		else this.#hooks.sound();
 	}
 
 	#rise() {
-		const t = LAYER_TIMING;
-		const reduced = this.#reduced();
 		this.layer = 'rising';
-		this.exiting = false;
 		this.pull = 0;
+		this.#riseAsked = false;
 		storeLayer('surface');
 		this.#hooks.sound();
-		this.sceneFade = reduced ? t.reducedFade : t.fadeOut;
+		this.#transition('surface');
+	}
+
+	/**
+	 * Runs the colour-matched canvas transition when the controller can, else a CSS fade
+	 * (reduced motion: TIMING.reducedFade; no controller: TIMING.fallbackFade).
+	 * Returns true when the canvas carries the transition.
+	 */
+	#transition(to: LayerId) {
+		const ticket = ++this.#ticket;
+		const reduced = this.#reduced();
+		const timing = to === 'underworld' ? DIVE : RISE;
+		this.sceneHold = false;
+		const run = reduced
+			? undefined
+			: this.#hooks.transition(to, { outMs: timing.out, inMs: timing.in });
+		if (run) {
+			// A status flip mid-way (failed chunk) fades the CSS fallback in at this speed.
+			this.sceneFade = TIMING.fallbackFade;
+			this.sceneVisible = true;
+			let finished = false;
+			const finish = (result: TransitionResult) => {
+				if (finished || this.#disposed || ticket !== this.#ticket) return;
+				finished = true;
+				if (result === 'late') {
+					// Still loading: cover the waiting canvas with the CSS fallback, unlock now and
+					// uncover once the layer is drawn (the canvas swaps it in by itself).
+					this.sceneHold = true;
+					void Promise.resolve(this.#hooks.ready?.(to)).finally(() => {
+						if (!this.#disposed && ticket === this.#ticket) this.sceneHold = false;
+					});
+				}
+				this.#settle(to);
+			};
+			void run.then(finish, () => finish('failed'));
+			// Watchdog: a stalled canvas (hidden tab, lost context) must not keep input locked.
+			this.#later(() => finish('late'), timing.out + TIMING.holdMax + timing.in + 1500);
+			return true;
+		}
+		const fade = reduced ? TIMING.reducedFade : TIMING.fallbackFade;
+		this.sceneFade = fade;
 		this.sceneVisible = false;
-		const swap = reduced ? t.reducedFade : t.riseSwap;
 		this.#later(() => {
-			this.#hooks.scrollTop();
-			this.#reveal(
-				this.#hooks.rise(reduced ? 0 : t.rise - t.riseSwap),
-				reduced ? t.reducedFade : 450
-			);
-		}, swap);
-		this.#later(() => this.#settle('surface'), reduced ? swap * 2 : t.rise);
+			if (ticket !== this.#ticket) return;
+			this.#reveal(this.#hooks.show(to), fade);
+			this.#settle(to);
+		}, fade);
+		return false;
 	}
 }

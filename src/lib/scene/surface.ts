@@ -15,15 +15,19 @@ import {
 	Vector3,
 	type WebGLRenderer
 } from 'three';
+import { displayColor } from './color';
 import { createFieldInstances, FIELD, type FieldInstances } from './flower-geometry';
 import {
 	FLOWER_FRAGMENT,
 	FLOWER_VERTEX,
+	FOG_COVER_FRAGMENT,
+	FOG_COVER_VERTEX,
 	SKY_FRAGMENT,
 	SKY_VERTEX,
 	STAR_FRAGMENT,
 	STAR_VERTEX
 } from './flower-shaders';
+import { DIVE, ease, VALLEY_FOG } from './timing';
 import type { SceneLayer } from './types';
 
 export const NIGHT = '#050507';
@@ -45,6 +49,9 @@ export function createSurfaceLayer(options: { flowers: number }): SurfaceLayer {
 	let dive = 0;
 	let reduced = false;
 	let time = 0;
+	// Shared by every Surface material: the dive's last stretch sinks into the valley fog.
+	const sink = { value: 0 };
+	const fog = { value: displayColor(VALLEY_FOG) };
 
 	const skyGeometry = new SphereGeometry(140, 32, 16);
 	const skyMaterial = new ShaderMaterial({
@@ -53,7 +60,9 @@ export function createSurfaceLayer(options: { flowers: number }): SurfaceLayer {
 		uniforms: {
 			uTop: { value: new Color('#040406') },
 			uHorizon: { value: new Color('#1d1d24') },
-			uGround: { value: new Color('#020203') }
+			uGround: { value: new Color('#020203') },
+			uFog: fog,
+			uSink: sink
 		},
 		side: BackSide,
 		depthWrite: false
@@ -84,7 +93,7 @@ export function createSurfaceLayer(options: { flowers: number }): SurfaceLayer {
 	const starMaterial = new ShaderMaterial({
 		vertexShader: STAR_VERTEX,
 		fragmentShader: STAR_FRAGMENT,
-		uniforms: { uTime: { value: 0 }, uPixelRatio: { value: 1 } },
+		uniforms: { uTime: { value: 0 }, uPixelRatio: { value: 1 }, uSink: sink },
 		transparent: true,
 		depthWrite: false,
 		blending: AdditiveBlending
@@ -104,13 +113,37 @@ export function createSurfaceLayer(options: { flowers: number }): SurfaceLayer {
 			uTime: { value: 0 },
 			uWind: { value: 1 },
 			uDive: { value: 0 },
-			uHaze: { value: new Color('#4a4a55') }
+			uHaze: { value: new Color('#4a4a55') },
+			uFog: fog,
+			uSink: sink
 		},
 		transparent: true,
 		depthTest: false,
 		depthWrite: false,
 		blending: NormalBlending
 	});
+
+	// Final full-screen fog cover (one non-instanced triangle, drawn only while sinking), so
+	// p = 1 is exactly VALLEY_FOG whatever the meadow shaders left on screen.
+	const coverGeometry = new BufferGeometry();
+	coverGeometry.setAttribute(
+		'position',
+		new Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3)
+	);
+	const coverMaterial = new ShaderMaterial({
+		vertexShader: FOG_COVER_VERTEX,
+		fragmentShader: FOG_COVER_FRAGMENT,
+		uniforms: { uFog: fog, uSink: sink },
+		transparent: true,
+		depthTest: false,
+		depthWrite: false,
+		blending: NormalBlending
+	});
+	const cover = new Mesh(coverGeometry, coverMaterial);
+	cover.renderOrder = 10;
+	cover.frustumCulled = false;
+	cover.visible = false;
+	scene.add(cover);
 
 	/** (Re)plants the meadow for the screen shape; only runs when portrait ↔ landscape flips. */
 	function plant(nextSpread: number) {
@@ -180,13 +213,17 @@ export function createSurfaceLayer(options: { flowers: number }): SurfaceLayer {
 		setTransition(p: number) {
 			// Rising plays the same dive backwards, so the direction needs no separate curve.
 			dive = Math.min(1, Math.max(0, p));
+			sink.value = ease.smooth(DIVE.sinkFrom, 1, dive);
+			cover.visible = sink.value > 0;
 		},
 		setReducedMotion(value) {
 			reduced = value;
 		},
 		dispose() {
-			scene.remove(sky, stars);
+			scene.remove(sky, stars, cover);
 			if (flowers) scene.remove(flowers);
+			coverGeometry.dispose();
+			coverMaterial.dispose();
 			skyGeometry.dispose();
 			skyMaterial.dispose();
 			starGeometry.dispose();
