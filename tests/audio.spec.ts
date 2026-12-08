@@ -200,8 +200,13 @@ async function openHome(page: Page) {
 		'complete'
 	);
 }
+// The TopNav entry is reachable from both home layers, so no dive (and no dive swoop) is needed.
+const projectsLink = (page: Page) => page.getByRole('link', { name: 'Projects', exact: true });
 async function openProjects(page: Page) {
-	await page.getByRole('link', { name: 'View Projects' }).click();
+	// An open volume panel expands left over the TopNav link; close it first, as a visitor would.
+	await page.keyboard.press('Escape');
+	await expect(page.locator('.volume-shell')).toHaveAttribute('data-audio-expanded', 'false');
+	await projectsLink(page).click();
 	await expect(page).toHaveURL(/\/projects\/?$/);
 	await expect(page.locator('.projects-experience')).toHaveAttribute(
 		'data-experience-ready',
@@ -382,7 +387,7 @@ test('swoop uses its actual ended event; a new Projects navigation cancels the p
 		'data-route-transition',
 		'false'
 	);
-	await page.getByRole('link', { name: 'View Projects' }).evaluate((element) => {
+	await projectsLink(page).evaluate((element) => {
 		element.addEventListener(
 			'click',
 			() => window.__audioProbe.sources.find((source) => source.kind === 'swoop')!.end(),

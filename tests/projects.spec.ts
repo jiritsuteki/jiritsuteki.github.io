@@ -4,6 +4,13 @@ const slatGraph = '/demos/slat-graph/index.html';
 const internship =
 	'Completed a three-month internship, gaining experience in software development and basic banking operations.';
 
+/** The profile content lives in the Underworld layer, reached by the Surface's Dive button. */
+async function dive(page: Page, gesture: 'click' | 'tap' = 'click') {
+	const button = page.getByRole('button', { name: 'Dive into the portfolio', exact: true });
+	await (gesture === 'tap' ? button.tap() : button.click());
+	await expect(page.locator('main')).toHaveAttribute('data-home-layer', 'underworld');
+}
+
 async function home(page: Page) {
 	await page.goto('/');
 	await expect(page.locator('[data-home-ready]')).toHaveAttribute('data-home-ready', 'true');
@@ -11,12 +18,13 @@ async function home(page: Page) {
 		'data-loader-state',
 		'complete'
 	);
+	await dive(page);
 	await expect(page.locator('main')).toHaveCSS('filter', 'none');
-	await expect(page.locator('[data-projects-ready]')).toHaveAttribute(
-		'data-projects-ready',
-		'true'
-	);
+	// Both entries (TopNav "Projects" and the Showcase "View Projects") hydrate.
+	await expect(page.locator('[data-projects-ready="true"]')).toHaveCount(2);
 }
+
+const ozerkHeading = (page: Page) => page.getByRole('heading', { name: 'Ozerk', exact: true });
 
 async function projects(page: Page) {
 	await page.goto('/projects/');
@@ -33,9 +41,10 @@ test('one automatic loader reveals home and does not replay on the return transi
 	await page.goto('/', { waitUntil: 'domcontentloaded' });
 	await expect(page.getByRole('button', { name: 'Enter website' })).toHaveCount(0);
 	await expect(page.locator('[data-home-ready]')).toHaveAttribute('data-home-ready', 'true');
-	await expect(page.getByRole('heading', { name: 'Ozerk', exact: true })).toBeVisible();
-	await expect(page.getByText('Ankara, Türkiye', { exact: true })).toBeVisible();
+	await expect(ozerkHeading(page)).toBeVisible();
 	await expect(page.getByText('Click to enter!', { exact: true })).toHaveCount(0);
+	await dive(page);
+	await expect(page.getByText('Ankara, Türkiye', { exact: true })).toBeVisible();
 	await page.getByRole('link', { name: 'View Projects' }).click();
 	await expect(page).toHaveURL(/\/projects\/$/);
 	await expect(page.locator('[data-route-transition]')).toHaveAttribute(
@@ -49,6 +58,8 @@ test('one automatic loader reveals home and does not replay on the return transi
 		'data-route-transition',
 		'false'
 	);
+	// Home remembers the layer the visitor left for Projects.
+	await expect(page.locator('main')).toHaveAttribute('data-home-layer', 'underworld');
 	await expect(page.locator('footer')).toContainText('Ozerk. All rights reserved.');
 });
 
@@ -87,18 +98,36 @@ test('Experiences contains the exact description followed by independent left-al
 	await page.screenshot({ path: '.test-results/experiences-v3-desktop.png' });
 });
 
-test('desktop hero is centered and upper corner regions stay separate', async ({ page }) => {
-	await home(page);
-	const title = await page.getByRole('heading', { name: 'Ozerk', exact: true }).boundingBox();
-	const quote = await page
-		.getByText("“A little space for the things I'm curious about.”", { exact: true })
-		.boundingBox();
+test('desktop Surface and Underworld titles are centered, single and clear of the top bar', async ({
+	page
+}) => {
+	await page.goto('/');
+	await expect(page.locator('[data-home-ready]')).toHaveAttribute('data-home-ready', 'true');
+	await expect(page.locator('[data-loader-state]')).toHaveAttribute(
+		'data-loader-state',
+		'complete'
+	);
 	const header = await page.locator('[data-home-header]').boundingBox();
-	expect(Math.abs(title!.x + title!.width / 2 - 720)).toBeLessThan(4);
-	expect(header!.y).toBeLessThan(title!.y);
-	expect(quote!.y + quote!.height).toBeLessThan(title!.y);
+	await expect(ozerkHeading(page)).toHaveCount(1);
+	await expect(ozerkHeading(page)).toHaveAttribute('id', 'surface-title');
+	const surfaceTitle = await ozerkHeading(page).boundingBox();
+	const subtitle = await page
+		.getByText("A little space for the things I'm curious about.", { exact: true })
+		.boundingBox();
+	expect(Math.abs(surfaceTitle!.x + surfaceTitle!.width / 2 - 720)).toBeLessThan(4);
+	expect(header!.y + header!.height).toBeLessThan(surfaceTitle!.y);
+	expect(subtitle!.y).toBeGreaterThanOrEqual(surfaceTitle!.y + surfaceTitle!.height);
 	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(1440);
 	await page.screenshot({ path: '.test-results/home-v3-hero.png' });
+
+	await dive(page);
+	await expect(ozerkHeading(page)).toHaveCount(1);
+	await expect(ozerkHeading(page)).toHaveAttribute('id', 'home-name');
+	const title = await ozerkHeading(page).boundingBox();
+	expect(Math.abs(title!.x + title!.width / 2 - 720)).toBeLessThan(4);
+	expect(header!.y + header!.height).toBeLessThan(title!.y);
+	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(1440);
+	await page.screenshot({ path: '.test-results/home-v3-underworld-hero.png' });
 });
 
 test('Slat Graph links to its local demo centered in the tunnel, with no Projects sound toggle', async ({
@@ -172,9 +201,16 @@ test('360px touch layout preserves ordering, avoids header overlap and keeps nat
 		'data-loader-state',
 		'complete'
 	);
-	await expect(page.locator('main')).toHaveCSS('filter', 'none');
-	const title = await page.getByRole('heading', { name: 'Ozerk', exact: true }).boundingBox();
 	const header = await page.locator('[data-home-header]').boundingBox();
+	const surfaceTitle = await ozerkHeading(page).boundingBox();
+	expect(Math.abs(surfaceTitle!.x + surfaceTitle!.width / 2 - 180)).toBeLessThan(4);
+	expect(header!.y + header!.height).toBeLessThan(surfaceTitle!.y);
+	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+	await page.screenshot({ path: '.test-results/home-v3-surface-mobile.png' });
+	await dive(page, 'tap');
+	await expect(page.locator('main')).toHaveCSS('filter', 'none');
+	await expect(ozerkHeading(page)).toHaveAttribute('id', 'home-name');
+	const title = await ozerkHeading(page).boundingBox();
 	expect(Math.abs(title!.x + title!.width / 2 - 180)).toBeLessThan(4);
 	expect(header!.y + header!.height).toBeLessThan(title!.y);
 	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
@@ -246,7 +282,7 @@ test('context loss restores and three route returns release old canvases without
 	page.on('pageerror', (error) => errors.push(error.message));
 	await projects(page);
 	await expect(page.locator('[data-grid-status]')).toHaveAttribute('data-grid-status', 'ready');
-	await page.locator('canvas').evaluate((canvas: HTMLCanvasElement) => {
+	await page.locator('.grid-scan canvas').evaluate((canvas: HTMLCanvasElement) => {
 		const extension = canvas.getContext('webgl2')?.getExtension('WEBGL_lose_context');
 		extension?.loseContext();
 		setTimeout(() => extension?.restoreContext(), 350);
@@ -261,13 +297,21 @@ test('context loss restores and three route returns release old canvases without
 			'data-route-transition',
 			'false'
 		);
+		await expect(page.locator('.grid-scan canvas')).toHaveCount(0);
+		// Direct Projects starts Home at the Surface; later returns restore the Underworld.
+		await expect(page.locator('main')).toHaveAttribute(
+			'data-home-layer',
+			index === 0 ? 'surface' : 'underworld'
+		);
+		if (index === 0) await dive(page);
 		await page.getByRole('link', { name: 'View Projects' }).click();
 		await expect(page.locator('[data-grid-status]')).toHaveAttribute('data-grid-status', 'ready');
 		await expect(page.locator('[data-route-transition]')).toHaveAttribute(
 			'data-route-transition',
 			'false'
 		);
-		await expect(page.locator('canvas')).toHaveCount(1);
+		await expect(page.locator('.grid-scan canvas')).toHaveCount(1);
+		await expect(page.locator('.home-scene canvas')).toHaveCount(0);
 	}
 	expect(errors).toEqual([]);
 });

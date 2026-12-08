@@ -530,6 +530,27 @@ export function prepareHomeReturn() {
 	const resumed = resumeContext();
 	void playHomeEffect('swoop', resumed);
 }
+/**
+ * Home layer transitions (Surface ↔ Underworld). Never cuts the opening treasure, never marks
+ * the intro as attempted, and stays silent rather than faking sound when no user activation
+ * can unlock audio (wheel and swipe are not activation).
+ */
+export function playSceneSfx(name: 'swoop' = 'swoop') {
+	if (typeof window === 'undefined') return;
+	ensureInitialized();
+	if (!homeActive || !homeIntroAttempted || document.hidden) return;
+	if (openingAudio || effect?.kind === 'treasure' || pendingEffect === 'treasure') return;
+	const current = get(state);
+	if (current.muted || current.volume === 0) return;
+	const audio = getContext();
+	const activation = (navigator as Navigator & { userActivation?: { isActive: boolean } })
+		.userActivation;
+	if (!audio || (audio.state !== 'running' && !activation?.isActive)) return;
+	void playHomeEffect(name, resumeContext()).then(() => {
+		// A blocked or failed effect must not leave the music paused.
+		if (homeActive && !effect && !pendingEffect) resumeMusicAfterGap();
+	});
+}
 export function armProjectsEntry() {
 	ensureInitialized();
 	pauseMusic();

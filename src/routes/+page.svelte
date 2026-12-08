@@ -1,37 +1,134 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
-	import Background from '$lib/components/Background.svelte';
+	import { onMount, tick, untrack } from 'svelte';
+	import { page } from '$app/state';
 	import Loading from '$lib/components/Loading.svelte';
 	import Showcase from '$lib/components/sections/Showcase.svelte';
-	import AudioControls from '$lib/components/audio/AudioControls.svelte';
+	import TopNav from '$lib/components/TopNav.svelte';
+	import HomeScene from '$lib/components/scene/HomeScene.svelte';
+	import SurfaceOverlay from '$lib/components/scene/SurfaceOverlay.svelte';
+	import SurfaceReturn from '$lib/components/scene/SurfaceReturn.svelte';
 	import LocationMap from '$lib/components/icons/LocationMap.svelte';
 	import AvailabilityChartLine from '$lib/components/icons/AvailabilityChartLine.svelte';
-	import { enterHome, leaveHome } from '$lib/audio/manager';
+	import { enterHome, leaveHome, playSceneSfx } from '$lib/audio/manager';
 	import { CONTACT } from '$lib';
+	import type { HomeSceneController } from '$lib/scene/home-scene';
+	import { HomeLayerState } from '$lib/scene/layer-state.svelte';
+	import { createSnapInput } from '$lib/scene/snap-input';
 
 	let ready = $state(false);
+	let reducedMotion = $state(false);
+	let controller: HomeSceneController | null = null;
+	const layers = new HomeLayerState(
+		{
+			dive: (ms) => {
+				// Start fetching the Underworld now if the idle preload hasn't yet.
+				void controller?.preload('underworld');
+				controller?.dive(ms);
+			},
+			rise: (ms) => controller?.rise(ms),
+			show: (layer) => controller?.show(layer),
+			sound: () => playSceneSfx('swoop'),
+			scrollTop: () => window.scrollTo({ top: 0, left: 0, behavior: 'instant' }),
+			settled: async (layer) => {
+				// The pressed control just became inert; keep keyboard focus somewhere sensible.
+				// Wait for the DOM update first: focus() on a still-inert element does nothing.
+				await tick();
+				const lost = !document.activeElement || document.activeElement === document.body;
+				const stranded = document.activeElement?.closest('[inert], [data-surface-return]');
+				if (!lost && !stranded) return;
+				const target =
+					layer === 'underworld'
+						? document.getElementById('home-name')
+						: document.querySelector<HTMLElement>('.dive-button');
+				target?.focus({ preventScroll: true });
+			}
+		},
+		() => reducedMotion
+	);
+	const underworld = $derived(layers.layer === 'underworld');
+
+	function sceneReady(next: HomeSceneController | null) {
+		controller = next;
+		if (!next) return;
+		// Fetch the Underworld chunk once the browser is idle, not on the first paint.
+		const idle = window.requestIdleCallback ?? ((run: () => void) => window.setTimeout(run, 1500));
+		idle(() => {
+			if (controller === next) void next.preload('underworld');
+		});
+	}
+
+	// Browser Back/Forward over the shallow Underworld entry.
+	$effect(() => {
+		void page.state.layer;
+		untrack(() => layers.reconcile());
+	});
+
+	// The Surface (and both transitions) never scroll the document.
+	$effect(() => {
+		const root = document.documentElement;
+		root.toggleAttribute('data-scene-lock', !underworld);
+		return () => root.removeAttribute('data-scene-lock');
+	});
 
 	onMount(() => {
 		enterHome();
-		return () => leaveHome();
+		const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+		const syncMotion = () => (reducedMotion = motion.matches);
+		syncMotion();
+		motion.addEventListener('change', syncMotion);
+		layers.start();
+		const root = document.documentElement;
+		root.setAttribute('data-home-scene', '');
+		const stopInput = createSnapInput({
+			layer: () => layers.layer,
+			enabled: () => ready && layers.idle,
+			onDive: () => layers.requestDive(),
+			onRise: () => layers.requestRise(),
+			onPull: (value) => layers.setPull(value)
+		});
+		return () => {
+			stopInput();
+			layers.dispose();
+			motion.removeEventListener('change', syncMotion);
+			root.removeAttribute('data-home-scene');
+			leaveHome();
+		};
 	});
 </script>
 
 <Loading oncomplete={() => (ready = true)} />
-<Background />
 
-<main class="home-main" class:ready data-home-ready={ready} inert={!ready} aria-busy={!ready}>
+<!-- Scene, overlay and controls sit outside <main>: its pre-ready transform/blur would
+     re-anchor fixed descendants. -->
+<HomeScene
+	layer={layers.layer}
+	initialLayer={() => (layers.layer === 'underworld' ? 'underworld' : 'surface')}
+	revealed={ready}
+	visible={layers.sceneVisible}
+	fade={layers.sceneFade}
+	{reducedMotion}
+	oncontroller={sceneReady}
+/>
+<TopNav {ready} scrim={underworld} />
+<SurfaceOverlay layer={layers.layer} revealed={ready} ondive={() => layers.requestDive()} />
+<SurfaceReturn
+	visible={ready && underworld}
+	progress={layers.pull}
+	onrise={() => layers.requestRise()}
+/>
+
+<main
+	class="home-main"
+	class:ready
+	class:submerged={!underworld || layers.exiting}
+	data-home-ready={ready}
+	data-home-layer={layers.layer}
+	inert={!ready || !underworld}
+	aria-busy={!ready}
+>
 	<section class="home-hero" data-home-hero aria-labelledby="home-name">
-		<header class="home-corners" data-home-header>
-			<div class="corner-quote">
-				<span class="corner-mark" aria-hidden="true">✦ ｡˚ ⋆ ☾ ⋆ ˚｡ ✦</span>
-				<p>“A little space for the things I'm curious about.”</p>
-			</div>
-			<div class="home-audio"><AudioControls /></div>
-		</header>
-
 		<div class="home-profile" data-home-profile>
-			<h1 id="home-name">Ozerk</h1>
+			<h1 id="home-name" tabindex="-1">Ozerk</h1>
 			<div class="social-links">
 				{#if CONTACT.github}
 					<a
@@ -123,40 +220,29 @@
 		transform: none;
 		filter: none;
 	}
+	/* Surface and transitions: the Underworld content waits unseen (and out of the a11y tree). */
+	.home-main.submerged,
+	.home-main.ready.submerged {
+		opacity: 0;
+		visibility: hidden;
+		transition:
+			opacity 300ms ease,
+			visibility 0s linear 300ms;
+	}
+	/* Browser Back restores scroll (0, 0) at once; hide instantly so no jump shows. */
+	.home-main.ready.submerged[data-home-layer='rising'] {
+		transition: none;
+	}
+	/* Focus lands here after a dive; the heading itself needs no ring. */
+	#home-name:focus {
+		outline: none;
+	}
 	.home-hero {
 		position: relative;
 		display: grid;
 		place-items: center;
 		min-height: 100svh;
 		padding: 130px 24px;
-	}
-	.home-corners {
-		position: absolute;
-		inset: 0 0 auto;
-		z-index: 2;
-		pointer-events: none;
-	}
-	.corner-quote {
-		position: absolute;
-		top: 30px;
-		left: 32px;
-		width: 230px;
-		color: rgb(255 255 255 / 62%);
-		font-size: 12px;
-		line-height: 1.7;
-	}
-	.corner-mark {
-		display: block;
-		margin-bottom: 8px;
-		font-size: 15px;
-		letter-spacing: 0.08em;
-		opacity: 0.75;
-	}
-	.home-audio {
-		position: absolute;
-		top: max(24px, env(safe-area-inset-top));
-		right: max(32px, env(safe-area-inset-right));
-		pointer-events: auto;
 	}
 	.home-profile {
 		width: min(100%, 560px);
@@ -264,20 +350,6 @@
 	@media (max-width: 600px) {
 		.home-hero {
 			padding: 155px 24px;
-		}
-		.corner-quote {
-			top: 76px;
-			left: 24px;
-			width: 215px;
-			font-size: 11px;
-		}
-		.corner-mark {
-			margin-bottom: 5px;
-			font-size: 13px;
-		}
-		.home-audio {
-			top: max(20px, env(safe-area-inset-top));
-			right: max(20px, env(safe-area-inset-right));
 		}
 		.home-profile {
 			max-width: 390px;

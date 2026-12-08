@@ -5,7 +5,10 @@ declare global {
 		// interface Error {}
 		// interface Locals {}
 		// interface PageData {}
-		// interface PageState {}
+		interface PageState {
+			/** Shallow home entry: present only on the Underworld layer (see layer-state.svelte.ts). */
+			layer?: 'underworld';
+		}
 		// interface Platform {}
 	}
 }

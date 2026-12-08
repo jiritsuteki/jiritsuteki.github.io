@@ -14,7 +14,8 @@ const types = {
 	'.json': 'application/json',
 	'.svg': 'image/svg+xml',
 	'.jpg': 'image/jpeg',
-	'.mp3': 'audio/mpeg'
+	'.mp3': 'audio/mpeg',
+	'.woff2': 'font/woff2'
 };
 const server = createServer(async (request, response) => {
 	try {
@@ -53,17 +54,31 @@ try {
 	const errors = [];
 	const missing = [];
 	page.on('pageerror', (error) => errors.push(error.message));
+	const fonts = [];
 	page.on('response', (response) => {
 		if (response.url().startsWith(origin) && response.status() >= 400) missing.push(response.url());
+		if (response.url().endsWith('.woff2')) {
+			fonts.push({
+				path: new URL(response.url()).pathname,
+				type: response.headers()['content-type']
+			});
+		}
 	});
 	const home = await page.goto(`${origin}${mount}/`);
 	assert.equal(home.status(), 200);
-	await page.locator('[data-home-ready="true"]').waitFor();
+	// The profile <main> stays hidden under the Surface until the visitor dives.
+	await page.locator('[data-home-ready="true"]').waitFor({ state: 'attached' });
 	const opening = await page.locator('.audio-controls').evaluate((element) => ({
 		permission: element.getAttribute('data-audio-permission'),
 		error: element.getAttribute('data-opening-error')
 	}));
 	console.log('Native opening audio (no mock, no prior click):', opening);
+	// Home opens on the Surface; its Dive button reaches the Underworld profile.
+	await page.locator('[data-surface-overlay]').waitFor({ state: 'visible' });
+	assert.equal((await page.locator('#surface-title').textContent()).trim(), 'Ozerk');
+	await page.getByRole('button', { name: 'Dive into the portfolio', exact: true }).click();
+	await page.locator('main[data-home-layer="underworld"]').waitFor();
+	await page.locator('#home-name').waitFor({ state: 'visible' });
 	for (const notice of ['THIRD_PARTY_NOTICES.txt', 'THIRD_PARTY_DEPENDENCIES.md', '.nojekyll']) {
 		const response = await page.request.get(`${origin}${mount}/${notice}`);
 		assert.equal(response.status(), 200);
@@ -76,16 +91,17 @@ try {
 	await page.reload();
 	await page.locator('[data-experience-ready="true"]').waitFor();
 	await page.getByRole('link', { name: 'Home', exact: true }).click();
-	await page.locator('[data-projects-ready="true"]').waitFor();
+	await page.locator('[data-projects-ready="true"]', { hasText: 'View Projects' }).waitFor();
 	assert.equal(new URL(page.url()).pathname, `${mount}/`);
-	const wallpaper = await page
-		.locator('.portfolio-background')
-		.evaluate((element) => getComputedStyle(element).backgroundImage);
-	assert.ok(wallpaper.includes(`${mount}/wallpaper.jpg`));
+	// Home no longer renders the wallpaper, but the file stays published.
+	const wallpaper = await page.request.get(`${origin}${mount}/wallpaper.jpg`);
+	assert.equal(wallpaper.status(), 200);
 	const favicon = new URL(await page.locator('link[rel="icon"]').getAttribute('href'), page.url());
 	assert.equal(favicon.pathname, `${mount}/favicon.svg`);
 	await page.locator('[data-home-ready="true"]').waitFor();
 	assert.equal(await page.getByText('Click to enter!', { exact: true }).count(), 0);
+	// The session remembers the Underworld left for Projects, so its link is reachable again.
+	await page.locator('main[data-home-layer="underworld"]').waitFor();
 	await page.getByRole('link', { name: 'View Projects' }).click();
 	await page.locator('[data-experience-ready="true"]').waitFor();
 	assert.equal(new URL(page.url()).pathname, `${mount}/projects/`);
@@ -128,6 +144,14 @@ try {
 	assert.equal(slash.status(), 200);
 	assert.equal(new URL(page.url()).pathname, `${mount}/projects/`);
 	await page.locator('[data-experience-ready="true"]').waitFor();
+	// The bundled Unbounded title face (Surface) loads from the app assets under the mount path.
+	assert.ok(
+		fonts.some(
+			(font) =>
+				font.path.startsWith(`${mount}/_app/immutable/assets/`) && font.type === 'font/woff2'
+		),
+		`Unbounded woff2 not loaded: ${JSON.stringify(fonts)}`
+	);
 	assert.deepEqual(missing, []);
 	assert.deepEqual(errors, []);
 	console.log(

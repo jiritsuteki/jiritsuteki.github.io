@@ -6,6 +6,13 @@ declare global {
 	}
 }
 
+/** The profile content lives in the Underworld layer, reached by the Surface's Dive button. */
+async function dive(page: Page, gesture: 'click' | 'tap' = 'click') {
+	const button = page.getByRole('button', { name: 'Dive into the portfolio', exact: true });
+	await (gesture === 'tap' ? button.tap() : button.click());
+	await expect(page.locator('main')).toHaveAttribute('data-home-layer', 'underworld');
+}
+
 async function readyHome(page: Page) {
 	await page.goto('/');
 	await expect(page.locator('[data-home-ready]')).toHaveAttribute('data-home-ready', 'true');
@@ -13,6 +20,7 @@ async function readyHome(page: Page) {
 		'data-loader-state',
 		'complete'
 	);
+	await dive(page);
 	await expect(page.locator('main')).toHaveCSS('transform', 'none');
 }
 
@@ -71,7 +79,11 @@ test('the real one-cycle 1.8s loader finishes automatically while treasure is st
 		expect(events.ended! - events.started!).toBeLessThan(2250);
 		expect(treasureRequested).toBe(true);
 		expect(treasureReleased).toBe(false);
-		await expect(page.getByRole('heading', { name: 'Ozerk', exact: true })).toBeVisible();
+		// The Surface title is the only exposed Ozerk heading; the profile one waits below.
+		const heading = page.getByRole('heading', { name: 'Ozerk', exact: true });
+		await expect(heading).toHaveCount(1);
+		await expect(heading).toHaveAttribute('id', 'surface-title');
+		await expect(heading).toBeVisible();
 	} finally {
 		releaseTreasure();
 	}
@@ -249,6 +261,8 @@ test('360px touch controls open, change volume, dismiss outside and show an hone
 			'data-loader-state',
 			'complete'
 		);
+		// The outside target below is the profile heading, exposed once the Underworld is reached.
+		await dive(page, 'tap');
 		const settings = page.getByRole('button', { name: 'Sound settings', exact: true });
 		await settings.tap();
 		await expect(settings).toHaveAttribute('aria-expanded', 'true');

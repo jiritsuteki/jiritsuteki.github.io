@@ -25,6 +25,16 @@ body {
 	background-repeat: no-repeat;
 }
 
+/* Home Surface and layer transitions: the document itself never scrolls. */
+html[data-scene-lock] {
+	overflow: hidden;
+	scroll-behavior: auto;
+}
+/* The rise pull at the top of the Underworld must not become pull-to-refresh. */
+html[data-home-scene] {
+	overscroll-behavior-y: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
 	html {
 		scroll-behavior: auto;
