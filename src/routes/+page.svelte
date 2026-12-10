@@ -58,9 +58,17 @@
 	const forced = $derived(sceneStatus === 'fallback');
 	const panelOpen = $derived(underworld && (layers.panelOpen || forced));
 
+	// Phase 3A: the valley takes keys and taps only while resting there with the panel closed.
+	const worldInput = $derived(ready && underworld && layers.idle && !panelOpen);
+	$effect(() => {
+		const on = worldInput;
+		untrack(() => controller?.setWorldInput(on));
+	});
+
 	function sceneReady(next: HomeSceneController | null) {
 		controller = next;
 		if (!next) return;
+		next.setWorldInput(worldInput);
 		// Fetch the Underworld chunk once the browser is idle, not on the first paint.
 		const idle = window.requestIdleCallback ?? ((run: () => void) => window.setTimeout(run, 1500));
 		idle(() => {
@@ -96,7 +104,7 @@
 			enabled: () => ready && layers.idle,
 			onDive: () => layers.requestDive(),
 			onRise: () => layers.requestRise(),
-			onPull: (value) => layers.setPull(value)
+			onZoom: (deltaY) => controller?.zoom(deltaY)
 		});
 		return () => {
 			stopInput();

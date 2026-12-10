@@ -1,5 +1,5 @@
 /**
- * Hand-authored valley layout (Phase 2.5): every rock cluster, tree, hut and the water body is
+ * Hand-authored valley heart (Phase 2.5): every rock cluster, tree, house and the pool is
  * placed here by art direction; modules add procedural detail (noise, variation) on top.
  * Plain data + pure maths, no three.js, so Phase 3 can import it next to `heightAt`/`walkable`.
  *
@@ -104,10 +104,9 @@ export const ROCKS: readonly RockSpec[] = [
 	// Hut-a niche: two rocks hugging the hut from the sides and front
 	rock(-5.6, -3.6, 0.9, 0.8, 0.8, 0.0, 0.6, 'boulder', 0.8),
 	rock(-2.35, -4.35, 0.8, 1.0, 0.7, 0.0, 1.9, 'boulder', 0.7),
-	// The mossy ledge crossing in front of the fall's left half (above the water)
+	// The mossy ledge on the fall's left (Phase 3A: loosened, it only clips the fall's left edge)
 	rock(-4.6, -4.75, 1.9, 0.8, 0.5, 2.5, 0.05, 'ledge', 0),
-	rock(-2.3, -4.6, 1.7, 0.75, 0.48, 2.2, -0.08, 'ledge', 0),
-	rock(-0.9, -4.5, 0.9, 0.6, 0.42, 2.1, 0.2, 'ledge', 0),
+	rock(-2.75, -4.62, 1.25, 0.7, 0.46, 2.25, -0.1, 'ledge', 0),
 	// Right wall: lower and stepped, a saddle at x ≈ 3 lets the sky through above
 	rock(1.6, -5.5, 1.3, 2.2, 1.2, 1.0, -0.4),
 	rock(3.2, -6.4, 1.6, 2.0, 1.4, 1.8, 0.9, 'slab'),
@@ -124,7 +123,7 @@ export const ROCKS: readonly RockSpec[] = [
 	rock(-2.8, -2.6, 0.45, 0.3, 0.4, 0.0, 0.5, 'boulder', 0.42),
 	rock(1.9, -2.9, 0.55, 0.36, 0.45, 0.0, 1.7, 'boulder', 0.5),
 	rock(-7.4, -0.4, 0.9, 0.7, 0.8, 0.0, 0.2, 'boulder', 0.85),
-	rock(6.3, 0.2, 0.8, 0.55, 0.7, 0.0, 2.1, 'slab', 0.75),
+	rock(6.4, 1.7, 0.8, 0.55, 0.7, 0.0, 2.1, 'slab', 0.75),
 	rock(-4.1, 1.6, 0.5, 0.35, 0.45, 0.0, 1.0, 'boulder', 0.45)
 ];
 
@@ -145,28 +144,17 @@ export const TREES: readonly TreeSpec[] = [
 	{ x: -9.3, z: 0.5, height: 9.0, radius: 0.6, variant: 1, lean: -0.02 },
 	{ x: -8.2, z: -6.8, height: 6.5, radius: 0.5, variant: 2, lean: 0.04 },
 	{ x: 8.3, z: -2.4, height: 7.0, radius: 0.5, variant: 1, lean: -0.03 },
-	{ x: 9.2, z: 0.2, height: 8.5, radius: 0.6, variant: 0, lean: 0.02 },
+	{ x: 10.2, z: -1.6, height: 8.5, radius: 0.6, variant: 0, lean: 0.02 },
 	{ x: 11.6, z: -5.6, height: 7.8, radius: 0.55, variant: 2, lean: -0.02 },
 	// Foreground pair, cutting the left and right frame edges
 	{ x: -5.1, z: 4.6, height: 9.5, radius: 0.38, variant: 2, lean: 0.04 },
 	{ x: 5.8, z: 5.0, height: 10.5, radius: 0.4, variant: 0, lean: -0.05 }
 ];
 
-export interface HutSpec {
-	id: 'hut-a' | 'hut-b';
-	x: number;
-	z: number;
-	/** Facing angle around y (front = local +z). */
-	angle: number;
-	/** Lantern on a post (or hung from the eave) beside the hut. */
-	lantern: { x: number; z: number; height: number };
-}
+/**
+ * Houses (Phase 3A) live in `world-map.ts`: the heart's two huts became the lit Slat Graph
+ * house on the right slope (was hut-b) and a dark house beside the fall (was hut-a).
+ */
 
-/** Half hidden in rock niches: hut-a beside the fall under the ledge, hut-b on the right slope. */
-export const HUTS: readonly HutSpec[] = [
-	{ id: 'hut-a', x: -3.9, z: -4.1, angle: 0.3, lantern: { x: -3.0, z: -3.35, height: 1.05 } },
-	{ id: 'hut-b', x: 4.9, z: -3.4, angle: -0.45, lantern: { x: 4.1, z: -2.45, height: 1.0 } }
-];
-
-/** Footprint radius of a hut for `walkable`. */
+/** Footprint radius of a house for `walkable`. */
 export const HUT_RADIUS = 1.3;

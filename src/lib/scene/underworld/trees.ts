@@ -14,6 +14,13 @@ import { heightAt } from './terrain';
 
 const VEGETATION_ATTRIBUTES = ['position', 'normal', 'aColor', 'aSway'];
 
+export const TREE_FRAGMENT_BODY = /* glsl */ `
+	vec3 n = normalize(vNormal);
+	vec3 v = normalize(cameraPosition - vWorld);
+	vec3 col = moonShade(vColor, n, v, 0.22) + lantern(vWorld, n) * (vColor * 1.6 + 0.015);
+	CLASS_OUT(applyFog(col, vWorld, vDepth), ${CLASS.plant});
+`;
+
 const VERTEX = /* glsl */ `
 attribute vec3 aColor;
 attribute vec2 aSway;
@@ -42,10 +49,7 @@ varying vec3 vWorld;
 varying vec3 vNormal;
 varying float vDepth;
 void main() {
-	vec3 n = normalize(vNormal);
-	vec3 v = normalize(cameraPosition - vWorld);
-	vec3 col = moonShade(vColor, n, v, 0.22) + lantern(vWorld, n) * (vColor * 1.6 + 0.015);
-	CLASS_OUT(applyFog(col, vWorld, vDepth), ${CLASS.plant});
+${TREE_FRAGMENT_BODY}
 }
 `;
 
@@ -87,10 +91,18 @@ function profile(variant: number, seed: number): [number, number][] {
 	return rings;
 }
 
-function treeGeometry(spec: TreeSpec, seed: number, lowTier: boolean) {
-	const sides = lowTier ? 6 : 9;
+/**
+ * One tree from a spec. `sides` overrides the ring resolution and `base` the root height (the
+ * instanced forest builds unit trees at the origin with these).
+ */
+export function treeGeometry(
+	spec: TreeSpec,
+	seed: number,
+	lowTier: boolean,
+	sides = lowTier ? 6 : 9,
+	base = heightAt(spec.x, spec.z) - 0.2
+) {
 	const rings = profile(spec.variant, seed);
-	const base = heightAt(spec.x, spec.z) - 0.2;
 	const dark = displayColor('#030805');
 	const top = displayColor('#0b1d10');
 	const position: number[] = [];

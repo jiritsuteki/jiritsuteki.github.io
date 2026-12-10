@@ -19,7 +19,12 @@ export const PALETTE = {
 } as const;
 
 /** Lantern colours in hut order (hut-a, hut-b). */
-export const LANTERN_COLOURS = [PALETTE.amber, PALETTE.amberDeep] as const;
+export const LANTERN_COLOURS = [
+	PALETTE.amber,
+	PALETTE.amberDeep,
+	PALETTE.amber,
+	PALETTE.amberDeep
+] as const;
 
 /** Display-space hex → GLSL `vec3(r, g, b)` literal (no colour conversion, see color.ts). */
 export function glslColor(hex: string) {

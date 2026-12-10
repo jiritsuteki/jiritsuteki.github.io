@@ -23,5 +23,13 @@ export interface SceneLayer {
 	setTransition?(p: number, dir: TransitionDirection): void;
 	/** Reduced motion: the layer must render a calm, static frame. */
 	setReducedMotion?(reduced: boolean): void;
+	/** Host hooks (Phase 3A): `wake` restarts a stopped RAF (reduced motion) on world input. */
+	bindHost?(host: { wake(): void }): void;
+	/** True while the layer animates something the visitor started (keeps the RAF alive). */
+	busy?(): boolean;
+	/** World input (keys, taps) on/off: the page owns when the world may take it. */
+	setInputEnabled?(enabled: boolean): void;
+	/** Wheel over the world, CSS px (+ = zoom out). */
+	zoom?(deltaPx: number): void;
 	dispose(): void;
 }

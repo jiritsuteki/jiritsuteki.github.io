@@ -1,26 +1,30 @@
 import {
+	BufferGeometry,
 	DataTexture,
+	Float32BufferAttribute,
 	LinearFilter,
 	Mesh,
-	PlaneGeometry,
 	RedFormat,
 	UnsignedByteType,
 	Vector4,
 	type Object3D
 } from 'three';
 import { CLASS } from '../ascii/ascii-shaders';
-import { FALL, PLUNGE, WATER_LOBES, WATER_Y } from './layout';
-import { valleyMaterial, type ValleyPart, type ValleyUniforms } from './materials';
+import { FALL, PLUNGE, WATER_Y } from './layout';
+import { LANTERN_SLOTS, valleyMaterial, type ValleyPart, type ValleyUniforms } from './materials';
+import type { NavGrid } from './nav-grid';
 import { createPlanarReflection } from './reflection';
-import { waterSdf } from './terrain';
+import { RIPPLE_SLOTS, type RippleUniforms } from './ripples';
 import { WATER_NOISE } from './waterfall';
 
 /**
- * Water surface: one flat quad over the water body's bounding box at WATER_Y. The shoreline
- * comes from `waterSdf` baked into a small R8 texture (exactly the function the terrain is built
- * from, so foam lines sit on the real shore; the terrain's depth also hides the quad on land).
+ * Water surface: flat quads at WATER_Y over the pool and the creek (only the 8-unit tiles that
+ * hold water, one merged draw, drawn after the terrain so land rejects it by depth). The
+ * shoreline comes from the nav grid's water distance in an R8 texture (the same samples the
+ * terrain mesh is built from, so foam lines sit on the real shore).
  * Dark navy mirror: rippled normal, Fresnel-weighted planar reflection (desktop) or a fake moon
- * sheen + fall column (low tier), lantern glints, shore foam and expanding rings at the plunge.
+ * sheen + fall column (low tier), lantern glints, shore foam, expanding rings at the plunge and
+ * the horse's hoof rings (`uRipples`, Phase 3A).
  */
 
 const f = (n: number) => n.toFixed(4);
@@ -43,6 +47,8 @@ const SURFACE_FRAGMENT = /* glsl */ `
 ${WATER_NOISE}
 uniform sampler2D uSdf;
 uniform vec4 uSdfBox;
+uniform vec4 uRipples[${RIPPLE_SLOTS}];
+uniform float uClock;
 #ifdef REFLECT
 uniform sampler2D uReflect;
 uniform mat4 uReflectMatrix;
@@ -113,7 +119,7 @@ void main() {
 	// Warm glints from the lanterns on the ripples.
 	col += lantern(vWorld + vec3(0.0, -0.4, 0.0), n) * 0.06 * (0.3 + 0.7 * smoothstep(0.4, 0.85, h0));
 	// Warm streaks under the lanterns: elongated toward the viewer, broken by the ripples.
-	for (int i = 0; i < 2; i++) {
+	for (int i = 0; i < ${LANTERN_SLOTS}; i++) {
 		vec2 d = xz - uLanternPos[i].xz;
 		float across = exp(-d.x * d.x / 0.05) * smoothstep(-0.3, 0.2, d.y) * (1.0 - smoothstep(0.4, 2.2, d.y));
 		float brk = smoothstep(0.35, 0.75, n21(vec2(xz.x * 3.0 + g.x * 0.5, xz.y * 8.0 - t * 0.5)));
@@ -134,7 +140,16 @@ void main() {
 	float phase = r * 1.6 - t * 0.45;
 	float ring = pow(abs(cos(3.14159 * phase)), 16.0) * (1.0 - smoothstep(0.7, 2.6, r)) * smoothstep(0.55, 0.8, r);
 	ring *= smoothstep(0.3, 0.6, n21(vec2(atan(q.y, q.x) * 3.0, r * 2.0 - t * 0.3)));
-	float foam = clamp(max(shore * 0.45, max(churn, ring * 0.5)), 0.0, 1.0);
+	// Hoof rings: expanding thin foam bands, fading over 1.6 s.
+	float hoof = 0.0;
+	for (int i = 0; i < ${RIPPLE_SLOTS}; i++) {
+		float age = uClock - uRipples[i].z;
+		if (age < 0.0 || age > 1.6) continue;
+		float rr = length(xz - uRipples[i].xy);
+		float front = 0.12 + age * 1.15;
+		hoof += (1.0 - smoothstep(0.0, 0.05 + age * 0.04, abs(rr - front))) * uRipples[i].w * (1.0 - age / 1.6);
+	}
+	float foam = clamp(max(max(shore * 0.45, hoof * 0.75), max(churn, ring * 0.5)), 0.0, 1.0);
 	col = mix(col, vec3(0.78, 0.88, 0.98), foam);
 
 	// Distance fog only (the valley's low height fog would lift the mirror toward grey).
@@ -148,43 +163,72 @@ function rootOf(object: Object3D) {
 	return node;
 }
 
-/** Bakes `waterSdf` over the water body's bounding box into an R8 texture. */
-function bakeSdf() {
-	const margin = 0.9;
-	const x0 = Math.min(...WATER_LOBES.map((l) => l.x - l.rx)) - margin;
-	const x1 = Math.max(...WATER_LOBES.map((l) => l.x + l.rx)) + margin;
-	const z0 = Math.min(...WATER_LOBES.map((l) => l.z - l.rz)) - margin;
-	const z1 = Math.max(...WATER_LOBES.map((l) => l.z + l.rz)) + margin;
-	const width = 192;
-	const height = Math.max(16, Math.round((width * (z1 - z0)) / (x1 - x0) / 4) * 4);
-	const data = new Uint8Array(width * height);
-	for (let j = 0; j < height; j++) {
-		const z = z0 + ((j + 0.5) / height) * (z1 - z0);
-		for (let i = 0; i < width; i++) {
-			const x = x0 + ((i + 0.5) / width) * (x1 - x0);
-			const s = Math.min(1, Math.max(0, (waterSdf(x, z) + RANGE) / (2 * RANGE)));
-			data[j * width + i] = Math.round(s * 255);
-		}
+/** The grid's water distance as an R8 texture (stored as (sdf + RANGE) / (2 RANGE)). */
+function sdfTexture(grid: NavGrid) {
+	const data = new Uint8Array(grid.cols * grid.rows);
+	for (let k = 0; k < data.length; k++) {
+		const v = Math.min(1, Math.max(0, (grid.water[k] + RANGE) / (2 * RANGE)));
+		data[k] = Math.round(v * 255);
 	}
-	const texture = new DataTexture(data, width, height, RedFormat, UnsignedByteType);
+	const texture = new DataTexture(data, grid.cols, grid.rows, RedFormat, UnsignedByteType);
 	texture.minFilter = LinearFilter;
 	texture.magFilter = LinearFilter;
 	texture.unpackAlignment = 1;
 	texture.needsUpdate = true;
-	return { texture, box: new Vector4(x0, z0, 1 / (x1 - x0), 1 / (z1 - z0)) };
+	// Texel centres sit on the grid samples.
+	const h = grid.step / 2;
+	const box = new Vector4(
+		grid.x0 - h,
+		grid.z0 - h,
+		1 / (grid.cols * grid.step),
+		1 / (grid.rows * grid.step)
+	);
+	return { texture, box };
 }
 
-export function createWaterSurface(uniforms: ValleyUniforms, lowTier: boolean): ValleyPart {
-	const sdf = bakeSdf();
+/** Quads (TILE × TILE) over every tile of the grid that holds water. */
+function waterTiles(grid: NavGrid) {
+	const TILE = 8;
+	const position: number[] = [];
+	const per = Math.round(TILE / grid.step);
+	for (let tj = 0; tj < grid.rows - 1; tj += per) {
+		for (let ti = 0; ti < grid.cols - 1; ti += per) {
+			let wet = false;
+			for (let j = tj; j <= Math.min(grid.rows - 1, tj + per) && !wet; j++) {
+				for (let i = ti; i <= Math.min(grid.cols - 1, ti + per); i++) {
+					if (grid.water[j * grid.cols + i] < 0.3) {
+						wet = true;
+						break;
+					}
+				}
+			}
+			if (!wet) continue;
+			const x0 = grid.x0 + ti * grid.step;
+			const z0 = grid.z0 + tj * grid.step;
+			const x1 = grid.x0 + Math.min(grid.cols - 1, ti + per) * grid.step;
+			const z1 = grid.z0 + Math.min(grid.rows - 1, tj + per) * grid.step;
+			// Two triangles facing up (counter-clockwise seen from above).
+			position.push(x0, WATER_Y, z0, x0, WATER_Y, z1, x1, WATER_Y, z1);
+			position.push(x0, WATER_Y, z0, x1, WATER_Y, z1, x1, WATER_Y, z0);
+		}
+	}
+	const geometry = new BufferGeometry();
+	geometry.setAttribute('position', new Float32BufferAttribute(position, 3));
+	geometry.computeBoundingSphere();
+	return geometry;
+}
+
+export function createWaterSurface(
+	uniforms: ValleyUniforms,
+	lowTier: boolean,
+	grid: NavGrid,
+	ripples: RippleUniforms
+): ValleyPart {
+	const sdf = sdfTexture(grid);
 	const box = sdf.box;
 	const reflection = lowTier ? null : createPlanarReflection(WATER_Y);
-	const width = 1 / box.z;
-	const depth = 1 / box.w;
-	const geometry = new PlaneGeometry(width, depth);
-	geometry.rotateX(-Math.PI / 2);
-	geometry.translate(box.x + width / 2, WATER_Y, box.y + depth / 2);
 	const surface = new Mesh(
-		geometry,
+		waterTiles(grid),
 		valleyMaterial(uniforms, {
 			vertexShader: SURFACE_VERTEX,
 			fragmentShader: SURFACE_FRAGMENT,
@@ -192,6 +236,7 @@ export function createWaterSurface(uniforms: ValleyUniforms, lowTier: boolean): 
 			uniforms: {
 				uSdf: { value: sdf.texture },
 				uSdfBox: { value: box },
+				...ripples,
 				...(reflection
 					? {
 							uReflect: { value: reflection.target.texture },
@@ -201,6 +246,7 @@ export function createWaterSurface(uniforms: ValleyUniforms, lowTier: boolean): 
 			}
 		})
 	);
+	surface.renderOrder = 1;
 	return {
 		meshes: [surface],
 		beforeRender: reflection

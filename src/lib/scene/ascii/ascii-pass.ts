@@ -33,6 +33,10 @@ import { createGlyphAtlas, type GlyphAtlas } from './glyph-atlas';
 
 /** Rock glyph cell edge in CSS px (resting) and at the end of a transition. */
 export const CELL = { desktop: 8, low: 7, transition: 16 };
+/** Figure (horse/rider) shadow glyph cell in CSS px. */
+const FIGURE_CELL = 5.5;
+/** Zoom range of the resting cell size (follow camera: near → smaller cells, far → larger). */
+const CELL_SCALE = { min: 0.75, max: 1.3 };
 /** sceneRT scale; `software` applies on a software rasteriser (SwiftShader etc.), any tier. */
 export const RT_SCALE = { desktop: 1, low: 0.66, software: 0.5 };
 /** Transition progress by which every class has turned into glyphs. */
@@ -48,6 +52,8 @@ export interface AsciiPass {
 	setTime(seconds: number): void;
 	/** 0 = resting (base cells), 1 = flat VALLEY_FOG with cells grown to `CELL.transition`. */
 	setTransition(p: number): void;
+	/** Resting cell size factor tied to the camera zoom (clamped to 0.75 … 1.3). */
+	setCellScale(scale: number): void;
 	/** Scene → sceneRT → cellRT → default framebuffer; restores the previous render target. */
 	render(renderer: WebGLRenderer, scene: Object3D, camera: Camera): void;
 	/**
@@ -126,7 +132,8 @@ export async function createAsciiPass(options: { lowTier: boolean }): Promise<As
 			uAtlas: { value: atlas.texture },
 			uFogMix: { value: 0 },
 			uFog: { value: displayColor(VALLEY_FOG) },
-			uFullRes: { value: 1 }
+			uFullRes: { value: 1 },
+			uFigureCell: { value: FIGURE_CELL }
 		},
 		depthTest: false,
 		depthWrite: false
@@ -144,6 +151,7 @@ export async function createAsciiPass(options: { lowTier: boolean }): Promise<As
 	const view = { width: 1, height: 1, dpr: 1, base: CELL.desktop, lowTier: false };
 	let software: boolean | null = null;
 	let p = 0;
+	let cellScale = 1;
 
 	function sizeScene() {
 		const scale = software ? RT_SCALE.software : view.lowTier ? RT_SCALE.low : RT_SCALE.desktop;
@@ -166,7 +174,8 @@ export async function createAsciiPass(options: { lowTier: boolean }): Promise<As
 	}
 
 	function updateCells() {
-		const css = view.base + (CELL.transition - view.base) * ease.smooth(0, 1, p);
+		const base = view.base * cellScale;
+		const css = base + (CELL.transition - base) * ease.smooth(0, 1, p);
 		const g = layout(Math.max(2, css * view.dpr));
 		grid.uCell.value = g.cell;
 		if (g.cols * 2 > cellRT.width || g.rows > cellRT.height) {
@@ -195,13 +204,21 @@ export async function createAsciiPass(options: { lowTier: boolean }): Promise<As
 			view.lowTier = lowTier;
 			view.base = lowTier ? CELL.low : CELL.desktop;
 			sizeScene();
-			// Allocate for the smallest (resting) cells once; transitions only shrink the used area.
-			const g = layout(Math.max(2, view.base * dpr));
+			// Allocate for the smallest (resting, zoomed-in) cells once; transitions and zoom-out
+			// only shrink the used area.
+			const g = layout(Math.max(2, view.base * CELL_SCALE.min * dpr));
+			pixelMaterial.uniforms.uFigureCell.value = Math.max(3, FIGURE_CELL * dpr);
 			cellRT.setSize(g.cols * 2, g.rows);
 			updateCells();
 		},
 		setTime(seconds) {
 			time.value = seconds;
+		},
+		setCellScale(scale) {
+			const next = Math.min(CELL_SCALE.max, Math.max(CELL_SCALE.min, scale));
+			if (Math.abs(next - cellScale) < 0.002) return;
+			cellScale = next;
+			updateCells();
 		},
 		setTransition(next) {
 			p = Math.min(1, Math.max(0, next));

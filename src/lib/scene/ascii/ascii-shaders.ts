@@ -10,6 +10,8 @@ import { ATLAS, ATLAS_ROWS } from './glyph-atlas';
  *
  * Selective ASCII (Phase 2.5): only rock/ground carries glyph texture; plant, sky and water are
  * the full-resolution scene pixel; water, warm light and sparkles add overlay glyphs.
+ * Figure (Phase 3A, the horse and rider): the lit side stays the crisp scene pixel; the shadow
+ * side takes a fine (~5.5 px) light-grey glyph texture of its own grid, sparse on the dark cloak.
  *
  * Two passes, both one non-indexed fullscreen triangle:
  *  1. Cell pass → cellRT, one fragment per cell texel. Every cell owns two texels:
@@ -233,6 +235,7 @@ uniform sampler2D uAtlas;
 uniform float uFogMix;
 uniform vec3 uFog;
 uniform float uFullRes;
+uniform float uFigureCell;
 
 /** Coverage of atlas tile at cell-local f (0..1, y up), with a small UV inset. */
 float glyph(float tile, vec2 f) {
@@ -267,6 +270,23 @@ vec3 rockColor(vec4 a, vec3 src, vec2 f) {
 	return mix(fill, min(lit, vec3(1.0)), glyph(code, f));
 }
 
+/** Figure class: crisp where lit, fine grey glyphs on the shadow side (own small grid). */
+vec3 figureColor(vec3 src, vec2 frag) {
+	float L = luma(src);
+	float shade = 1.0 - smoothstep(0.2, 0.46, L);
+	if (shade <= 0.0) return src;
+	vec2 c = floor(frag / uFigureCell);
+	vec2 f = frag / uFigureCell - c;
+	float h = fract(52.9829189 * fract(dot(c, vec2(0.06711056, 0.00583715))));
+	// Dense on the horse's shadow side, sparse on the near-black cloak.
+	float present = L < 0.07 ? step(h, 0.4) : 1.0;
+	float level = 0.18 + 0.55 * clamp(L / 0.46, 0.0, 1.0) + (h - 0.5) * 0.25;
+	float tile = clamp(floor(1.0 + level * (RAMP_N - 2.0)), 1.0, RAMP_N - 1.0);
+	vec3 ink = mix(vec3(0.24, 0.27, 0.32), vec3(0.62, 0.68, 0.78), smoothstep(0.04, 0.4, L));
+	vec3 g = mix(mix(SHADOW, src, 0.35), ink, glyph(tile, f) * present);
+	return mix(src, g, shade);
+}
+
 void main() {
 	if (uFogMix >= 1.0) {
 		gl_FragColor = vec4(uFog, 1.0);
@@ -288,6 +308,8 @@ void main() {
 	vec3 outc = src;
 	if (k == 7.0) {
 		outc = rockColor(a, src, f);
+	} else if (k == 0.0) {
+		outc = figureColor(src, frag);
 	} else {
 		if (k == 3.0) outc = min(src * 1.25, vec3(1.0));
 		// Transitions: every class materialises out of the rock glyphs as the cells grow.

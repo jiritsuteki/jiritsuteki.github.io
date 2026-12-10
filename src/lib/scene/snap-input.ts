@@ -22,10 +22,11 @@ export interface SnapInputOptions {
 	enabled: () => boolean;
 	onDive: () => void;
 	onRise: () => void;
-	onPull: (progress: number) => void;
+	/** Underworld wheel over the world (Phase 3A: zooms the follow camera; CSS px, + = out). */
+	onZoom: (deltaY: number) => void;
 }
 
-const INTERACTIVE =
+export const INTERACTIVE =
 	'input, textarea, select, button, a, summary, [contenteditable]:not([contenteditable="false"]), [role="slider"], .audio-controls';
 
 function interactive(target: EventTarget | null) {
@@ -44,135 +45,60 @@ function pixels(event: WheelEvent) {
 
 /**
  * Wheel, touch and keyboard snapping. The home document never scrolls.
- * Surface: a short downward gesture dives. Underworld: only a deliberate pull over the world
- * (outside the content panel) rises: a fresh upward wheel gesture past a threshold, or a
- * downward swipe; the pull is reported so the ↑ Surface button can show a progress ring.
+ * Surface: a short downward gesture dives. Underworld (Phase 3A): the wheel over the world
+ * zooms the follow camera; rising is only the ↑ Surface button and Back (no pull-to-rise).
  * Wheel and touch inside the panel are left alone so it scrolls natively.
  */
 export function createSnapInput(options: SnapInputOptions): () => void {
 	let wheelSum = 0;
 	let wheelAt = 0;
-	let armed = false;
-	let pullSum = 0;
-	let pullStart = 0;
-	let unarmedWheelAt = 0;
-	let release: ReturnType<typeof setTimeout> | undefined;
-	let touch: { y: number; fired: boolean; armed: boolean } | null = null;
-
-	function resetPull() {
-		clearTimeout(release);
-		armed = false;
-		pullSum = 0;
-		options.onPull(0);
-	}
+	let touch: { y: number; fired: boolean } | null = null;
 
 	function onWheel(event: WheelEvent) {
 		if (event.ctrlKey) return;
-		const now = performance.now();
-		if (inPanel(event.target)) {
-			// Native panel scroll; momentum leaving the panel must not read as a fresh pull.
-			if (armed) resetPull();
-			unarmedWheelAt = now;
-			return;
-		}
+		if (inPanel(event.target)) return;
 		const layer = options.layer();
 		if (layer === 'diving' || layer === 'rising' || !options.enabled()) {
 			// Loader, locked transition or cooldown: swallow momentum so it cannot re-trigger.
 			event.preventDefault();
 			wheelSum = 0;
-			unarmedWheelAt = now;
 			return;
 		}
-		const dy = pixels(event);
-		if (layer === 'surface') {
-			if (event.target instanceof Element && event.target.closest('.audio-controls')) return;
-			event.preventDefault();
-			if (now - wheelAt > SNAP.wheelGap) wheelSum = 0;
-			wheelAt = now;
-			if (dy <= 0) {
-				wheelSum = 0;
-				return;
-			}
-			wheelSum += dy;
-			if (wheelSum >= SNAP.diveWheel) {
-				wheelSum = 0;
-				options.onDive();
-			}
-			return;
-		}
-		// Underworld, over the world: a fresh upward pull only.
 		if (event.target instanceof Element && event.target.closest('.audio-controls')) return;
 		event.preventDefault();
-		if (dy >= 0) {
-			if (armed) resetPull();
-			unarmedWheelAt = now;
+		const dy = pixels(event);
+		if (layer === 'underworld') {
+			options.onZoom(dy);
 			return;
 		}
-		if (!armed) {
-			const fresh = now - unarmedWheelAt >= SNAP.gestureGap;
-			unarmedWheelAt = now;
-			if (!fresh) return;
-			armed = true;
-			pullSum = 0;
-			pullStart = now;
-		}
-		if (now - pullStart > SNAP.riseWindow) {
-			resetPull();
-			unarmedWheelAt = now;
+		const now = performance.now();
+		if (now - wheelAt > SNAP.wheelGap) wheelSum = 0;
+		wheelAt = now;
+		if (dy <= 0) {
+			wheelSum = 0;
 			return;
 		}
-		pullSum += -dy;
-		options.onPull(Math.min(1, pullSum / SNAP.riseWheel));
-		clearTimeout(release);
-		release = setTimeout(() => {
-			resetPull();
-		}, SNAP.release);
-		if (pullSum >= SNAP.riseWheel) {
-			resetPull();
-			options.onRise();
+		wheelSum += dy;
+		if (wheelSum >= SNAP.diveWheel) {
+			wheelSum = 0;
+			options.onDive();
 		}
 	}
 
 	function onTouchStart(event: TouchEvent) {
-		if (event.touches.length !== 1) {
-			touch = null;
-			return;
-		}
-		const layer = options.layer();
-		touch = {
-			y: event.touches[0].clientY,
-			fired: false,
-			armed:
-				layer === 'underworld' &&
-				options.enabled() &&
-				!interactive(event.target) &&
-				!inPanel(event.target)
-		};
+		touch = event.touches.length === 1 ? { y: event.touches[0].clientY, fired: false } : null;
 	}
 
 	function onTouchMove(event: TouchEvent) {
 		if (!touch || touch.fired || event.touches.length !== 1) return;
-		const layer = options.layer();
-		const y = event.touches[0].clientY;
-		if (layer === 'surface' && options.enabled()) {
-			if (touch.y - y >= SNAP.diveSwipe) {
-				touch.fired = true;
-				options.onDive();
-			}
-			return;
-		}
-		if (layer !== 'underworld' || !touch.armed) return;
-		const pull = Math.max(0, y - touch.y);
-		options.onPull(Math.min(1, pull / SNAP.risePull));
-		if (pull >= SNAP.risePull) {
+		if (options.layer() !== 'surface' || !options.enabled()) return;
+		if (touch.y - event.touches[0].clientY >= SNAP.diveSwipe) {
 			touch.fired = true;
-			options.onPull(0);
-			options.onRise();
+			options.onDive();
 		}
 	}
 
 	function onTouchEnd() {
-		if (touch?.armed) options.onPull(0);
 		touch = null;
 	}
 
@@ -194,7 +120,6 @@ export function createSnapInput(options: SnapInputOptions): () => void {
 	window.addEventListener('keydown', onKey);
 
 	return () => {
-		clearTimeout(release);
 		window.removeEventListener('wheel', onWheel);
 		window.removeEventListener('touchstart', onTouchStart);
 		window.removeEventListener('touchmove', onTouchMove);

@@ -5,6 +5,7 @@ import {
 	OneFactor,
 	ShaderMaterial,
 	Vector3,
+	Vector4,
 	ZeroFactor,
 	type Color,
 	type Mesh,
@@ -37,22 +38,30 @@ export interface ValleyUniforms {
 	uFogDensity: { value: number };
 	uTime: { value: number };
 	uWind: { value: number };
-	uLanternPos: { value: Vector3[] };
+	/** Lantern lights: xyz position, w = light ring radius (the stop's safe zone radius). */
+	uLanternPos: { value: Vector4[] };
 	uLanternCol: { value: Color[] };
 	/** Hut windows: a small warm spill on the hut fronts and nearby rock. */
 	uWindowPos: { value: Vector3[] };
 }
 
 const FAR = new Vector3(0, -1000, 0);
+/** Lantern slots in the shaders (unused slots sit far below the world). */
+export const LANTERN_SLOTS = 4;
 
-export function createValleyUniforms(lanterns: Vector3[], windows: Vector3[] = []): ValleyUniforms {
+export function createValleyUniforms(lanterns: Vector4[], windows: Vector3[] = []): ValleyUniforms {
 	return {
 		uFogColor: { value: displayColor(VALLEY_FOG) },
 		uHeightFogColor: { value: displayColor('#1a2735') },
 		uFogDensity: { value: FOG_DENSITY },
 		uTime: { value: 0 },
 		uWind: { value: 1 },
-		uLanternPos: { value: lanterns },
+		uLanternPos: {
+			value: Array.from(
+				{ length: LANTERN_SLOTS },
+				(_, i) => lanterns[i] ?? new Vector4(0, -1000, 0, 1)
+			)
+		},
 		uLanternCol: { value: LANTERN_COLOURS.map(displayColor) },
 		uWindowPos: { value: [0, 1].map((i) => windows[i] ?? FAR.clone()) }
 	};
@@ -72,8 +81,8 @@ uniform vec3 uHeightFogColor;
 uniform float uFogDensity;
 uniform float uTime;
 uniform float uWind;
-uniform vec3 uLanternPos[2];
-uniform vec3 uLanternCol[2];
+uniform vec4 uLanternPos[${LANTERN_SLOTS}];
+uniform vec3 uLanternCol[${LANTERN_SLOTS}];
 uniform vec3 uWindowPos[2];
 // Cold moon high on the left, a little behind the wall: tops and the edges turned toward it
 // catch light, faces toward the camera stay in shadow (dark masses with bright rims).
@@ -133,13 +142,20 @@ vec3 moonShade(vec3 albedo, vec3 n, vec3 v, float rimK) {
 	return SHADOW * 0.5 + albedo * light + ICE * rimK * (rim * 0.4 + ridge * 0.15);
 }
 
+/**
+ * Lantern light, cut off softly at each lantern's ring radius (w): the visible pool of light
+ * is the stop's safe zone. Plus the lit window's small spill.
+ */
 vec3 lantern(vec3 p, vec3 n) {
 	vec3 sum = vec3(0.0);
-	for (int i = 0; i < 2; i++) {
-		vec3 d = uLanternPos[i] - p;
+	for (int i = 0; i < ${LANTERN_SLOTS}; i++) {
+		vec3 d = uLanternPos[i].xyz - p;
+		float ring = 1.0 - smoothstep(uLanternPos[i].w * 0.72, uLanternPos[i].w, length(d.xz));
 		float lam = max(dot(n, normalize(d)), 0.0) * 0.7 + 0.3;
 		float flicker = 0.93 + 0.07 * sin(uTime * (7.0 + float(i) * 2.3) + float(i) * 4.0);
-		sum += uLanternCol[i] * lam * flicker * 1.5 / (1.0 + dot(d, d) * 0.6);
+		sum += uLanternCol[i] * lam * flicker * ring * 1.5 / (1.0 + dot(d, d) * 0.6);
+	}
+	for (int i = 0; i < 2; i++) {
 		vec3 w = uWindowPos[i] - p;
 		float wl = max(dot(n, normalize(w)), 0.0) * 0.8 + 0.2;
 		sum += WINDOW_COL * wl * 0.5 / (1.0 + dot(w, w) * 1.4);
@@ -195,6 +211,17 @@ varying float vDepth;
 void main() {
 	float flicker = 0.95 + 0.05 * sin(uTime * 9.0 + vWorld.x * 3.0);
 	CLASS_OUT(mix(vColor * flicker, uFogColor, fogAmount(vDepth) * 0.35), ${CLASS.warm});
+}
+`;
+
+/** Faint cold glyph marks (waystone tips): colour from aColor, a slow pulse, sparkle class. */
+export const GLYPH_FRAGMENT = /* glsl */ `
+varying vec3 vColor;
+varying vec3 vWorld;
+varying float vDepth;
+void main() {
+	float pulse = 0.8 + 0.2 * sin(uTime * 1.3 + vWorld.x * 0.7 + vWorld.z * 0.4);
+	CLASS_OUT(mix(vColor * pulse, uFogColor, fogAmount(vDepth) * 0.5), ${CLASS.sparkle});
 }
 `;
 

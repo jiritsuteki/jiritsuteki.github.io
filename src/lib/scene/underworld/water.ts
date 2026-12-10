@@ -8,6 +8,8 @@ import {
 	type ValleyPart,
 	type ValleyUniforms
 } from './materials';
+import type { NavGrid } from './nav-grid';
+import type { RippleUniforms } from './ripples';
 import { createWaterSurface } from './water-surface';
 import { createWaterfall } from './waterfall';
 
@@ -173,12 +175,20 @@ function billboardMesh(uniforms: ValleyUniforms, items: Billboard[]) {
 
 export function createWater(
 	uniforms: ValleyUniforms,
-	options: { lowTier: boolean; halos: Billboard[] }
+	options: {
+		lowTier: boolean;
+		halos: Billboard[];
+		/** Extra drifting mist (Phase 3A: low fog along the forest edge). */
+		mist: Billboard[];
+		grid: NavGrid;
+		ripples: RippleUniforms;
+	}
 ): ValleyPart {
 	const fall = createWaterfall(uniforms, options.lowTier);
-	const surface = createWaterSurface(uniforms, options.lowTier);
+	const surface = createWaterSurface(uniforms, options.lowTier, options.grid, options.ripples);
 	const boards = billboardMesh(uniforms, [
 		...mistBillboards(options.lowTier),
+		...options.mist,
 		...warmGlows(options.halos)
 	]);
 	return {

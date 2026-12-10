@@ -44,6 +44,10 @@ export interface HomeSceneController {
 	transition(to: LayerId, options: TransitionOptions): Promise<TransitionResult>;
 	setPointer(x: number, y: number, active?: boolean): void;
 	setReducedMotion(reduced: boolean): void;
+	/** Phase 3A: lets the underworld take keys and taps (page decides: resting, no panel). */
+	setWorldInput(enabled: boolean): void;
+	/** Phase 3A: wheel over the underworld zooms its camera. */
+	zoom(deltaPx: number): void;
 	dispose(): void;
 }
 
@@ -105,6 +109,7 @@ export function createHomeScene(
 	let surface: SurfaceLayer | null = null;
 	let transitionTicket = 0;
 	let holding = false;
+	let worldInput = false;
 	// Dev-only frame meter (`?fps`); this branch is dropped from production builds.
 	let meter: { frame(now: number, cpuMs: number): void; dispose(): void } | null = null;
 	if (import.meta.env.DEV && new URLSearchParams(window.location.search).has('fps')) {
@@ -145,6 +150,8 @@ export function createHomeScene(
 						return null;
 					}
 					layer.setReducedMotion?.(reduced);
+					layer.bindHost?.({ wake });
+					layer.setInputEnabled?.(worldInput);
 					layer.resize(view.width, view.height, view.ratio);
 					const p = transitions.get(id);
 					if (p !== undefined) layer.setTransition?.(p, 'out');
@@ -192,7 +199,8 @@ export function createHomeScene(
 		const cpu = meter ? performance.now() : 0;
 		draw(dt);
 		meter?.frame(now, performance.now() - cpu);
-		if (!reduced || tween || holding) raf = requestAnimationFrame(frame);
+		if (!reduced || tween || holding || layers.get(active)?.busy?.())
+			raf = requestAnimationFrame(frame);
 		else last = 0;
 	}
 
@@ -376,6 +384,14 @@ export function createHomeScene(
 			raf = 0;
 			last = 0;
 			draw(0);
+			wake();
+		},
+		setWorldInput(enabled) {
+			worldInput = enabled;
+			for (const layer of layers.values()) layer.setInputEnabled?.(enabled);
+		},
+		zoom(deltaPx) {
+			layers.get('underworld')?.zoom?.(deltaPx);
 			wake();
 		},
 		dispose() {

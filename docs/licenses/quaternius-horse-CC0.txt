@@ -1,0 +1,46 @@
+Quaternius — White Horse (Ultimate Animated Animal Pack, "Horse_White")
+=======================================================================
+
+Used as: static/models/horse.glb (the rideable horse in the Underworld valley, Phase 3A).
+
+Author:   Quaternius (https://quaternius.com)
+Licence:  CC0 1.0 Universal (Public Domain Dedication)
+          https://creativecommons.org/publicdomain/zero/1.0/legalcode
+Credit:   not required by CC0; given here as a courtesy.
+
+Source
+------
+Model page:   https://poly.pizza/m/bEdE4rmZy9
+              (page title "White Horse - Free 3D Model By Quaternius - Poly Pizza";
+              the page states the licence as "Public Domain (CC0)" and links to
+              creativecommons.org/publicdomain/zero/1.0/)
+Downloaded:   https://static.poly.pizza/3edc2bd9-3378-4b43-a50d-d5e1f858562b.glb
+Date:         2026-12-10 (09:54 UTC)
+Raw file:     1,109,444 bytes, glTF binary (generator "FBX2glTF v0.9.7")
+Raw SHA-256:  18e866e6ea2789701d0c1948bcedabe10dd0065507e15a1721d81b6fe61606b1
+Pack page:    https://quaternius.com/packs/ultimateanimatedanimals.html (lists the pack as CC0)
+Pack page source (CC0 link):
+              https://github.com/Quaternius/quaternius.github.io/blob/main/packs/ultimateanimatedanimals.html
+
+Modifications (done once at development time, not at build time)
+-----------------------------------------------------------------
+Processed with glTF-Transform 4.5.1 (@gltf-transform/core + functions + meshoptimizer,
+installed outside the project; no project dependency added):
+- kept only the animation clips Idle, Walk, Gallop, Eating (removed the other clips and the
+  duplicated "AnimalArmature|*" copies);
+- dedup, weld, resample, prune (unused nodes, accessors and an unused skin);
+- meshopt: KHR_mesh_quantization + EXT_meshopt_compression.
+Result: static/models/horse.glb, 172,776 bytes (about 97 KB gzip),
+SHA-256 53e835e2b6c95793c35a792754970da239d1bfd21573cd7317042b3cd74a1eac.
+At runtime the original flat materials are replaced by the site's own moonlit "figure"
+shader (white coat); the mesh, skeleton and the four clips are the author's.
+
+Note on the Quaternius Asset License (QAL)
+------------------------------------------
+On 2026-08-28 Quaternius published its own licence, the Quaternius Asset License v1.0
+(https://quaternius.com/license.html), which forbids redistributing assets as standalone
+assets. QAL §7 says changes are not retroactive and new versions apply to future asset
+releases. This pack (released July 2021) is still listed as CC0 on its pack page and on
+poly.pizza, and a CC0 dedication cannot be revoked, so this copy is used under CC0.
+Even under the QAL, use inside a product (this website) would be permitted. The model is
+served only as part of the site, not offered as a separate download.

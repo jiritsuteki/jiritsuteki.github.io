@@ -1,10 +1,11 @@
 import {
 	BufferGeometry,
-	DoubleSide,
 	Float32BufferAttribute,
 	Mesh,
 	Points,
+	Sphere,
 	Vector2,
+	Vector3,
 	type WebGLRenderer
 } from 'three';
 import { CLASS } from '../ascii/ascii-shaders';
@@ -12,7 +13,7 @@ import { FALL, WATER_Y } from './layout';
 import { REFLECT_LAYER, valleyMaterial, type ValleyUniforms } from './materials';
 
 /**
- * Waterfall: three layered noise-warped curtains (one draw) plus GPU particles falling along
+ * Waterfall: two layered noise-warped curtains (one draw) plus GPU particles falling along
  * them and bursting into spray at the base (one `Points` draw). Both are positioned entirely in
  * the vertex shader from `uTime` + per-vertex seeds; nothing animates on the CPU, so a frozen
  * `uTime` (reduced motion) leaves one static frame.
@@ -24,6 +25,11 @@ import { REFLECT_LAYER, valleyMaterial, type ValleyUniforms } from './materials'
  * either water or discarded (showing the darker sheet / rock behind). At full resolution this
  * reads as fine white spray grain with dark gaps, which is exactly the glyph look the ASCII pass
  * builds on (it adds flow streaks and sparkle glyphs on class-5 pixels).
+ *
+ * Cost (Phase 3A): two sheets instead of three, front faces only, the low-frequency noise
+ * (edge wander, ragged lip, sideways warp) evaluated per vertex instead of per pixel, drawn
+ * after the opaque rock (renderOrder 1) so pixels hidden by the ledge fail the depth test, and
+ * real world-space bounds so the follow camera culls the fall when it looks elsewhere.
  */
 
 const f = (n: number) => n.toFixed(4);
@@ -64,11 +70,13 @@ vec3 fallPoint(float u, float s, float ahead) {
 
 const CURTAIN_VERTEX = /* glsl */ `
 ${FALL_PATH}
+${WATER_NOISE}
 varying vec2 vParam;
 varying float vLayer;
 varying float vDepth;
+varying vec3 vLow;
 void main() {
-	// position = (u across -1..1, s along the arc 0..1, layer 0 back / 1 mid / 2 front)
+	// position = (u across -1..1, s along the arc 0..1, layer 0 back / 2 front)
 	float u = position.x;
 	float s = position.y;
 	float layer = position.z;
@@ -80,6 +88,13 @@ void main() {
 	p.x += 0.08 * s * sin(s * 5.0 - uTime * 1.1 + layer * 2.7);
 	vParam = vec2(u, s);
 	vLayer = layer;
+	// Low-frequency noise per vertex (interpolated): sideways warp, edge wander, lip tongues.
+	float t = uTime;
+	vLow = vec3(
+		(n21(vec2(s * 2.5 - t * 0.6, layer * 3.1)) - 0.5) * 0.4,
+		n21(vec2(s * 4.0 - t * 0.7, layer * 11.0 + u * 1.5)),
+		n21(vec2(u * 5.0 + layer * 3.0, t * 0.3))
+	);
 	vec4 view = viewMatrix * vec4(p, 1.0);
 	vDepth = -view.z;
 	gl_Position = projectionMatrix * view;
@@ -91,6 +106,7 @@ ${WATER_NOISE}
 varying vec2 vParam;
 varying float vLayer;
 varying float vDepth;
+varying vec3 vLow;
 /** Interleaved gradient noise: well-spread per-pixel threshold for the coverage dither. */
 float ign(vec2 p) {
 	return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
@@ -102,17 +118,18 @@ void main() {
 	float t = uTime;
 	// Pattern scrolls down the arc; the front sheets run a little faster.
 	float flow = s * 3.2 - t * (1.05 + 0.22 * L);
-	float wu = u + (n21(vec2(s * 2.5 - t * 0.6, L * 3.1)) - 0.5) * 0.4;
+	float wu = u + vLow.x;
 	float streak = n21(vec2(wu * (9.0 + L * 5.0) + L * 17.0, flow * 1.5)) * 0.62
 		+ n21(vec2(wu * (24.0 + L * 6.0), flow * 3.1 + L * 5.0)) * 0.38;
 	float clump = n21(vec2(wu * 3.2 + L * 7.0, flow * 0.8));
 	// Organic, wandering side edges; the back sheet is widest and densest.
-	float edgeNoise = n21(vec2(s * 4.0 - t * 0.7, L * 11.0 + u * 1.5));
+	float edgeNoise = vLow.y;
 	float edge = 1.0 - smoothstep(0.5 - L * 0.08, 1.0, abs(u) + (edgeNoise - 0.5) * 0.55);
 	// Ragged top: the water spills over the lip in tongues, not along a straight edge.
-	float lip = smoothstep(0.0, 0.04 + 0.14 * n21(vec2(u * 5.0 + L * 3.0, t * 0.3)), s);
+	float lip = smoothstep(0.0, 0.04 + 0.14 * vLow.z, s);
 	float v = streak * 0.75 + clump * 0.45;
-	float lo = 0.4 + L * 0.11;
+	// The front sheet stands in for the old mid sheet too: a little denser than it was.
+	float lo = L < 0.5 ? 0.4 : 0.55;
 	float density = smoothstep(lo, lo + 0.3, v) * edge * lip;
 	// Thicker, whiter churn where the sheets hit the water.
 	density = max(density, smoothstep(0.86, 1.0, s) * edge * (0.45 + 0.4 * clump));
@@ -121,7 +138,7 @@ void main() {
 	vec3 back = mix(vec3(0.13, 0.23, 0.33), vec3(0.44, 0.58, 0.72), streak);
 	vec3 mid = mix(vec3(0.5, 0.65, 0.8), vec3(0.81, 0.9, 1.0), streak);
 	vec3 front = mix(vec3(0.81, 0.9, 1.0), vec3(1.0), streak);
-	vec3 col = L < 0.5 ? back : (L < 1.5 ? mid : front);
+	vec3 col = L < 0.5 ? back : mix(mid, front, 0.55);
 	// Bright flecks on dense streaks, the lit lip and the foamy foot.
 	col = mix(col, vec3(1.0), smoothstep(0.72, 0.9, streak) * 0.6);
 	col = mix(col, vec3(0.93, 0.97, 1.0), (1.0 - smoothstep(0.0, 0.12, s)) * 0.5 + smoothstep(0.85, 1.0, s) * 0.45);
@@ -193,13 +210,13 @@ function hash(i: number, k: number) {
 	return s - Math.floor(s);
 }
 
-/** Three curtain grids in (u, s, layer) parameter space; the vertex shader places them. */
+/** Two curtain grids in (u, s, layer) parameter space; the vertex shader places them. */
 function curtainGeometry(lowTier: boolean) {
 	const cols = lowTier ? 16 : 24;
-	const rows = lowTier ? 28 : 40;
+	const rows = lowTier ? 26 : 34;
 	const position: number[] = [];
 	const index: number[] = [];
-	for (let layer = 0; layer < 3; layer++) {
+	for (const layer of [0, 2]) {
 		const base = position.length / 3;
 		for (let j = 0; j <= rows; j++) {
 			for (let i = 0; i <= cols; i++) position.push((i / cols) * 2 - 1, j / rows, layer);
@@ -215,19 +232,25 @@ function curtainGeometry(lowTier: boolean) {
 	const geometry = new BufferGeometry();
 	geometry.setAttribute('position', new Float32BufferAttribute(position, 3));
 	geometry.setIndex(index);
+	geometry.boundingSphere = FALL_BOUNDS.clone();
 	return geometry;
 }
+
+/** World-space bounds of the fall, its spray and its reflection source (for frustum culling). */
+const FALL_BOUNDS = new Sphere(
+	new Vector3(FALL.x, FALL.lipY * 0.5, (FALL.lipZ + FALL.footZ) * 0.5 + 0.8),
+	Math.hypot(FALL.halfWidth * 1.8 + 2, FALL.lipY * 0.5 + 1.5, 3.5)
+);
 
 export function createWaterfall(uniforms: ValleyUniforms, lowTier: boolean) {
 	const curtains = new Mesh(
 		curtainGeometry(lowTier),
 		valleyMaterial(uniforms, {
 			vertexShader: CURTAIN_VERTEX,
-			fragmentShader: CURTAIN_FRAGMENT,
-			side: DoubleSide
+			fragmentShader: CURTAIN_FRAGMENT
 		})
 	);
-	curtains.frustumCulled = false;
+	curtains.renderOrder = 1;
 	curtains.layers.enable(REFLECT_LAYER);
 
 	const count = lowTier ? 1500 : 5000;
@@ -236,6 +259,7 @@ export function createWaterfall(uniforms: ValleyUniforms, lowTier: boolean) {
 	const geometry = new BufferGeometry();
 	geometry.setAttribute('position', new Float32BufferAttribute(new Float32Array(count * 3), 3));
 	geometry.setAttribute('aSeed', new Float32BufferAttribute(seeds, 4));
+	geometry.boundingSphere = FALL_BOUNDS.clone();
 	const viewH = { value: 720 };
 	const particles = new Points(
 		geometry,
@@ -245,7 +269,7 @@ export function createWaterfall(uniforms: ValleyUniforms, lowTier: boolean) {
 			uniforms: { uViewH: viewH }
 		})
 	);
-	particles.frustumCulled = false;
+	particles.renderOrder = 1;
 	particles.layers.enable(REFLECT_LAYER);
 	// Point sizes are in pixels of whatever target is bound (sceneRT or the reflection RT).
 	const size = new Vector2();
