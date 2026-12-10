@@ -1,30 +1,56 @@
-import { BufferGeometry, DoubleSide, Float32BufferAttribute, Mesh, Points } from 'three';
+import {
+	BufferGeometry,
+	DoubleSide,
+	Float32BufferAttribute,
+	InstancedBufferAttribute,
+	InstancedBufferGeometry,
+	Mesh,
+	Points
+} from 'three';
 import { CLASS } from '../ascii/ascii-shaders';
-import { displayColor } from '../color';
 import { valleyMaterial, type ValleyUniforms } from './materials';
-import { heightAt, VALLEY } from './terrain';
+import { GRASS, HUT_RADIUS, HUTS, ROCKS, TREES, wallFootZ } from './layout';
+import { glslColor, PALETTE } from './palette';
+import { heightAt, waterSdf } from './terrain';
 
 /**
- * Foreground grass: one merged geometry of two-segment blades in the bottom band (plant class),
- * very dark emerald roots and bright emerald tips, wind in the vertex shader (the flower
- * technique). Plus a few tiny blue/white sparkle points (sparkle class). Merged, not
- * instanced: one draw each.
+ * Foreground grass (Phase 2.5): tens of thousands of thin tapered blades in ONE instanced draw
+ * (InstancedBufferGeometry: a 4-segment blade, per-instance root + height/width/yaw/seed), plant
+ * class. Two layers (short dense undergrowth, taller blades over it), dark emerald roots to
+ * lighter tips inside the palette band, wind in the vertex shader (uWind 0 freezes it). Covers
+ * the slope from GRASS.z0 to GRASS.z1 (plus a narrow apron beyond for the portrait frame) and the
+ * shore band between the water and the walls, never the water, rocks, tree trunks or huts. Plus sparse blue/white sparkle points (sparkle class).
  */
 
+const COUNT = { desktop: 32000, low: 8000 };
+const SPARKS = { desktop: 520, low: 180 };
+
 const GRASS_VERTEX = /* glsl */ `
-attribute vec3 aColor;
 attribute vec3 aRoot;
-attribute float aBend;
-varying vec3 vColor;
+attribute vec4 aBlade;
+varying float vT;
+varying float vShade;
+varying float vTone;
 varying vec3 vWorld;
 varying float vDepth;
 void main() {
-	vec3 p = position;
+	float t = position.y;
+	float h = aBlade.x;
+	float seed = aBlade.w;
+	vec2 side = vec2(cos(aBlade.z), sin(aBlade.z));
+	vec2 face = vec2(-side.y, side.x);
+	vec3 p = aRoot;
+	p.xz += side * position.x * aBlade.y * (1.0 - t);
+	p.y += t * h;
+	// Static curl plus wind; the bend grows toward the tip.
+	float curl = (fract(seed * 7.13) - 0.5) * 0.7 * h;
 	float gust = 0.55 + 0.45 * sin(aRoot.x * 0.3 - uTime * 0.8);
-	float sway = sin(uTime * 1.6 + aRoot.x * 0.8 + aRoot.z * 0.55);
-	vec2 push = vec2(sway, 0.35 * cos(uTime * 1.2 + aRoot.z)) * gust * aBend * aBend * 0.14 * uWind;
-	p.xz += push;
-	vColor = aColor;
+	float sway = sin(uTime * 1.6 + aRoot.x * 0.8 + aRoot.z * 0.55 + seed * 2.0);
+	vec2 wind = vec2(sway, 0.35 * cos(uTime * 1.2 + aRoot.z + seed)) * gust * 0.18 * h * uWind;
+	p.xz += (face * curl + wind) * t * t;
+	vT = t;
+	vShade = 0.78 + 0.4 * fract(seed * 13.7);
+	vTone = fract(seed * 3.31);
 	vWorld = p;
 	vec4 view = viewMatrix * vec4(p, 1.0);
 	vDepth = -view.z;
@@ -33,11 +59,22 @@ void main() {
 `;
 
 const GRASS_FRAGMENT = /* glsl */ `
-varying vec3 vColor;
+varying float vT;
+varying float vShade;
+varying float vTone;
 varying vec3 vWorld;
 varying float vDepth;
+const vec3 EM_DARK = ${glslColor(PALETTE.emeraldDark)};
+const vec3 EM_LIGHT = ${glslColor(PALETTE.emeraldLight)};
 void main() {
-	vec3 col = vColor * moonLight(vec3(0.0, 1.0, 0.0)) + lantern(vWorld, vec3(0.0, 1.0, 0.0)) * (vColor + 0.03);
+	vec3 root = EM_DARK * 0.4;
+	vec3 tip = mix(EM_DARK, EM_LIGHT, 0.5 + 0.6 * vTone);
+	vec3 base = mix(root, tip, smoothstep(0.0, 1.0, vT)) * vShade;
+	// Deep blue-green overall; the far half (toward the water) sinks darker and bluer still.
+	float far = 1.0 - smoothstep(0.5, 4.0, vWorld.z);
+	base = mix(base, base * vec3(0.62, 0.78, 1.15), 0.3 + far * 0.5);
+	vec3 up = vec3(0.0, 1.0, 0.0);
+	vec3 col = base * moonLight(up) * 0.85 + lantern(vWorld, up) * (base + 0.02);
 	CLASS_OUT(applyFog(col, vWorld, vDepth), ${CLASS.plant});
 }
 `;
@@ -47,7 +84,7 @@ attribute float aSeed;
 varying float vGlow;
 void main() {
 	vGlow = 0.55 + 0.45 * sin(uTime * (1.2 + aSeed * 2.0) + aSeed * 40.0);
-	gl_PointSize = 2.0;
+	gl_PointSize = 2.0 + floor(aSeed * 1.99);
 	gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
 }
 `;
@@ -55,7 +92,7 @@ void main() {
 const SPARK_FRAGMENT = /* glsl */ `
 varying float vGlow;
 void main() {
-	vec3 col = mix(vec3(0.6, 0.78, 1.0), vec3(1.0), vGlow * 0.6);
+	vec3 col = mix(vec3(0.35, 0.6, 1.0), vec3(0.85, 0.93, 1.0), vGlow * vGlow * 0.6);
 	CLASS_OUT(col * (0.5 + 0.5 * vGlow), ${CLASS.sparkle});
 }
 `;
@@ -65,56 +102,96 @@ function hash(i: number, k: number) {
 	return s - Math.floor(s);
 }
 
+const smooth01 = (t: number) => {
+	const x = Math.min(1, Math.max(0, t));
+	return x * x * (3 - 2 * x);
+};
+
+/**
+ * Sampling area: the slope rectangle plus the shore band behind it (down to the wall foot), and a
+ * narrow apron past GRASS.z1: the portrait camera sees the slope down to z ≈ 11.
+ */
+const AREA = { zMin: -4.2, zMax: GRASS.z1 + 4.5, halfWidth: Math.min(GRASS.halfWidth, 11.5) };
+const APRON_HALF_WIDTH = 4.5;
+
+/**
+ * Where grass may grow; returns a 0..1 height factor (0 = no grass). Slope band (narrower toward
+ * the camera, where the frame is narrower), shore band only near the water, never in it, and
+ * never on rock / trunk / hut footprints or steep wall faces.
+ */
+function grassAt(x: number, z: number): number {
+	// Cheap bounds and footprints first: this runs for every candidate while the valley builds
+	// (during the dive), so the noise lookups come last.
+	const shore = z < GRASS.z0;
+	if (z > GRASS.z1) {
+		if (Math.abs(x) > APRON_HALF_WIDTH) return 0;
+	} else if (!shore) {
+		const k = (z - GRASS.z0) / (GRASS.z1 - GRASS.z0);
+		if (Math.abs(x) > AREA.halfWidth - 3 * k) return 0;
+	} else if (z < wallFootZ(x) + 0.45) return 0;
+	for (const r of ROCKS) if (r.r > 0 && Math.hypot(x - r.x, z - r.z) < r.r * 0.9) return 0;
+	for (const t of TREES) if (Math.hypot(x - t.x, z - t.z) < t.radius * 0.35) return 0;
+	for (const hut of HUTS) if (Math.hypot(x - hut.x, z - hut.z) < HUT_RADIUS) return 0;
+	const w = waterSdf(x, z);
+	if (w < 0.15 || (shore && w > 1.6)) return 0;
+	if (shore) {
+		// Only the shore band can reach the steep wall faces (the slope's gradient stays < 1).
+		const e = 0.15;
+		const gx = (heightAt(x + e, z) - heightAt(x - e, z)) / (2 * e);
+		const gz = (heightAt(x, z + e) - heightAt(x, z - e)) / (2 * e);
+		if (Math.hypot(gx, gz) > 1.3) return 0;
+	}
+	// Shorter at the waterline.
+	return 0.45 + 0.55 * smooth01((w - 0.15) / 0.7);
+}
+
+/** One blade: 4 segments, x = side (−1..1), y = height fraction t. 9 vertices, 7 triangles. */
+function bladeGeometry() {
+	const geometry = new InstancedBufferGeometry();
+	const levels = [0, 0.3, 0.58, 0.82];
+	const position: number[] = [];
+	for (const t of levels) position.push(-1, t, 0, 1, t, 0);
+	position.push(0, 1, 0);
+	const index: number[] = [];
+	for (let i = 0; i < levels.length - 1; i++) {
+		const a = i * 2;
+		index.push(a, a + 1, a + 3, a, a + 3, a + 2);
+	}
+	const top = (levels.length - 1) * 2;
+	index.push(top, top + 1, top + 2);
+	geometry.setAttribute('position', new Float32BufferAttribute(position, 3));
+	geometry.setIndex(index);
+	return geometry;
+}
+
 export function createGrass(uniforms: ValleyUniforms, lowTier: boolean) {
-	const { grass: band, pool } = VALLEY;
-	const blades = lowTier ? 1500 : 5000;
-	// Two segments per blade: 3 triangles, 9 vertices.
-	const position = new Float32Array(blades * 27);
-	const root = new Float32Array(blades * 27);
-	const bend = new Float32Array(blades * 9);
-	const colour = new Float32Array(blades * 27);
-	const base = displayColor('#04110b');
-	const mid = displayColor('#123a26');
-	const tipA = displayColor('#2a7a50');
-	const tipB = displayColor('#45a36c');
+	const blades = lowTier ? COUNT.low : COUNT.desktop;
+	const root = new Float32Array(blades * 3);
+	const blade = new Float32Array(blades * 4);
+	// A share of the blades goes to a central band (both framings look there; portrait sees
+	// little else), so the centre reads densest; a mixture of widths keeps the falloff smooth.
+	// Low tier (mostly portrait phones) keeps nearly all of its blades in the centre, and draws
+	// them a little larger (its scene target is 0.66 resolution).
+	const central = lowTier ? 0.85 : 0.3;
+	const size = lowTier ? 1.35 : 1;
 	let n = 0;
-	for (let i = 0; n < blades && i < blades * 4; i++) {
-		const x = (hash(i, 1) * 2 - 1) * band.halfWidth;
-		const z = band.zMin + hash(i, 2) * (band.zMax - band.zMin);
-		// Thin out toward the far edge of the band so it fades into the clearing.
-		if (hash(i, 3) > Math.min(1, (z - band.zMin) / 1.6 + 0.15)) continue;
-		const y = heightAt(x, z) - 0.03;
-		const h = 0.32 + hash(i, 4) * 0.38;
-		const w = 0.045 + hash(i, 5) * 0.03;
-		const a = hash(i, 6) * Math.PI;
-		const dx = Math.cos(a) * w;
-		const dz = Math.sin(a) * w;
-		const lx = (hash(i, 7) - 0.5) * 0.5 * h;
-		const lz = (hash(i, 8) - 0.5) * 0.3 * h;
-		// Root pair, mid pair (narrower, leaning), tip.
-		const r0 = [x - dx, y, z - dz];
-		const r1 = [x + dx, y, z + dz];
-		const m0 = [x - dx * 0.6 + lx * 0.4, y + h * 0.5, z - dz * 0.6 + lz * 0.4];
-		const m1 = [x + dx * 0.6 + lx * 0.4, y + h * 0.5, z + dz * 0.6 + lz * 0.4];
-		const tip = [x + lx, y + h, z + lz];
-		const verts = [r0, r1, m1, r0, m1, m0, m0, m1, tip];
-		const bends = [0, 0, 0.5, 0, 0.5, 0.5, 0.5, 0.5, 1];
-		const tipColour = tipA.clone().lerp(tipB, hash(i, 9));
-		verts.forEach((v, k) => {
-			const o = n * 27 + k * 3;
-			position.set(v, o);
-			root.set([x, y, z], o);
-			bend[n * 9 + k] = bends[k];
-			const c = bends[k] === 0 ? base : bends[k] === 1 ? tipColour : mid;
-			colour.set([c.r, c.g, c.b], o);
-		});
+	for (let i = 0; n < blades && i < blades * 8; i++) {
+		const span = hash(i, 8) < central ? 0.2 + 0.3 * hash(i, 9) : 1;
+		const x = (hash(i, 1) * 2 - 1) * AREA.halfWidth * span;
+		const z = AREA.zMin + hash(i, 2) * (AREA.zMax - AREA.zMin);
+		const grow = grassAt(x, z);
+		if (grow === 0) continue;
+		const tall = hash(i, 3) < 0.35;
+		const h = (tall ? 0.22 + hash(i, 4) * 0.18 : 0.1 + hash(i, 4) * 0.11) * grow * size;
+		const width = (0.016 + hash(i, 5) * 0.014) * size;
+		root.set([x, heightAt(x, z) - 0.02, z], n * 3);
+		blade.set([h, width, hash(i, 6) * Math.PI, hash(i, 7)], n * 4);
 		n++;
 	}
-	const geometry = new BufferGeometry();
-	geometry.setAttribute('position', new Float32BufferAttribute(position.subarray(0, n * 27), 3));
-	geometry.setAttribute('aRoot', new Float32BufferAttribute(root.subarray(0, n * 27), 3));
-	geometry.setAttribute('aBend', new Float32BufferAttribute(bend.subarray(0, n * 9), 1));
-	geometry.setAttribute('aColor', new Float32BufferAttribute(colour.subarray(0, n * 27), 3));
+	const geometry = bladeGeometry();
+	geometry.setAttribute('aRoot', new InstancedBufferAttribute(root.subarray(0, n * 3), 3));
+	geometry.setAttribute('aBlade', new InstancedBufferAttribute(blade.subarray(0, n * 4), 4));
+	geometry.instanceCount = n;
 	const grass = new Mesh(
 		geometry,
 		valleyMaterial(uniforms, {
@@ -123,28 +200,27 @@ export function createGrass(uniforms: ValleyUniforms, lowTier: boolean) {
 			side: DoubleSide
 		})
 	);
-	// The shader sways blades; static bounds could cull them at the screen edge.
+	// Instances live outside the base blade's bounds.
 	grass.frustumCulled = false;
 
-	// Sparkles: small and sparse, in the grass and over the pool.
-	const count = lowTier ? 26 : 48;
+	// Sparkles: sparse blue/white dots between the blades.
+	const count = lowTier ? SPARKS.low : SPARKS.desktop;
 	const sp = new Float32Array(count * 3);
 	const seeds = new Float32Array(count);
-	for (let i = 0; i < count; i++) {
-		const overPool = i % 4 === 0;
-		const x = overPool
-			? pool.x + (hash(i, 11) - 0.5) * pool.r * 1.6
-			: (hash(i, 11) * 2 - 1) * band.halfWidth;
-		const z = overPool
-			? pool.z + (hash(i, 12) - 0.5) * pool.r * 1.2
-			: band.zMin + hash(i, 12) * (band.zMax - band.zMin);
-		const y = overPool ? pool.y + 0.12 : heightAt(x, z) + 0.25 + hash(i, 13) * 0.4;
-		sp.set([x, y, z], i * 3);
-		seeds[i] = hash(i, 14);
+	let m = 0;
+	for (let i = 0; m < count && i < count * 8; i++) {
+		const span = hash(i, 15) < central ? 0.2 + 0.3 * hash(i, 16) : 1;
+		const x = (hash(i, 11) * 2 - 1) * AREA.halfWidth * span;
+		// Biased toward the camera: the near band carries most of the blue points.
+		const z = GRASS.z0 + Math.sqrt(hash(i, 12)) * (AREA.zMax - GRASS.z0);
+		if (grassAt(x, z) === 0) continue;
+		sp.set([x, heightAt(x, z) + 0.04 + hash(i, 13) * 0.2, z], m * 3);
+		seeds[m] = hash(i, 14);
+		m++;
 	}
 	const sparkGeometry = new BufferGeometry();
-	sparkGeometry.setAttribute('position', new Float32BufferAttribute(sp, 3));
-	sparkGeometry.setAttribute('aSeed', new Float32BufferAttribute(seeds, 1));
+	sparkGeometry.setAttribute('position', new Float32BufferAttribute(sp.subarray(0, m * 3), 3));
+	sparkGeometry.setAttribute('aSeed', new Float32BufferAttribute(seeds.subarray(0, m), 1));
 	const sparks = new Points(
 		sparkGeometry,
 		valleyMaterial(uniforms, { vertexShader: SPARK_VERTEX, fragmentShader: SPARK_FRAGMENT })

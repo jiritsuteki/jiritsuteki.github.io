@@ -1,94 +1,29 @@
-import {
-	BufferGeometry,
-	CircleGeometry,
-	DoubleSide,
-	Float32BufferAttribute,
-	Mesh,
-	PlaneGeometry,
-	type Color
-} from 'three';
-import { CLASS } from '../ascii/ascii-shaders';
+import { BufferGeometry, Float32BufferAttribute, Mesh, type Color } from 'three';
 import { displayColor } from '../color';
-import { KEEP_CLASS, valleyMaterial, type ValleyUniforms } from './materials';
-import { heightAt, VALLEY } from './terrain';
+import { PLUNGE, WATER_LOBES, WATER_Y } from './layout';
+import {
+	KEEP_CLASS,
+	REFLECT_LAYER,
+	valleyMaterial,
+	type ValleyPart,
+	type ValleyUniforms
+} from './materials';
+import { createWaterSurface } from './water-surface';
+import { createWaterfall } from './waterfall';
 
 /**
- * Waterfall (curved vertical strip, two scrolling noise layers + white streaks), the shallow
- * pool with a foam band at the rim, and one merged billboard draw for mist and lantern halos
- * (camera-facing quads, additive, keep-class blending, no depth write). No reflections.
+ * Valley water: the waterfall (layered dithered curtains + GPU particles, `waterfall.ts`), the
+ * mirrored water surface with foam and planar reflection (`water-surface.ts`, `reflection.ts`),
+ * and one merged billboard draw for the mist (a burst at the plunge, a drifting veil over the
+ * water) and the lantern halos: camera-facing soft quads, additive keep-class blending, no depth
+ * write, all motion in the vertex shader.
  */
-
-const WATER_VERTEX = /* glsl */ `
-varying vec2 vUv;
-varying vec3 vWorld;
-varying float vDepth;
-void main() {
-	vUv = uv;
-	vec4 world = modelMatrix * vec4(position, 1.0);
-	vWorld = world.xyz;
-	vec4 view = viewMatrix * world;
-	vDepth = -view.z;
-	gl_Position = projectionMatrix * view;
-}
-`;
-
-const NOISE = /* glsl */ `
-float h21(vec2 p) {
-	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
-}
-float n21(vec2 p) {
-	vec2 i = floor(p);
-	vec2 f = fract(p);
-	f = f * f * (3.0 - 2.0 * f);
-	return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + 1.0), f.x), f.y);
-}
-`;
-
-const FALL_FRAGMENT = /* glsl */ `
-${NOISE}
-varying vec2 vUv;
-varying vec3 vWorld;
-varying float vDepth;
-void main() {
-	// uv.y = 1 at the lip, 0 at the pool; the flow runs down and speeds up as it falls.
-	float fallT = 1.0 - vUv.y;
-	float flow = uTime * 1.3 + fallT * fallT * 0.8;
-	float a = n21(vec2(vUv.x * 11.0, vUv.y * 2.2 + flow));
-	float b = n21(vec2(vUv.x * 27.0 + 3.0, vUv.y * 4.5 + flow * 1.7));
-	float s = a * 0.6 + b * 0.4;
-	vec3 col = mix(vec3(0.46, 0.64, 0.8), vec3(0.8, 0.9, 0.98), smoothstep(0.35, 0.7, s));
-	// White streaks by thresholding the fast layer.
-	col = mix(col, vec3(0.95, 0.98, 1.0), smoothstep(0.66, 0.8, b) * 0.85);
-	float edge = smoothstep(0.0, 0.2, vUv.x) * smoothstep(1.0, 0.8, vUv.x);
-	col *= 0.5 + 0.5 * edge;
-	CLASS_OUT(mix(col, uFogColor, fogAmount(vDepth) * 0.6), ${CLASS.water});
-}
-`;
-
-const POOL_FRAGMENT = /* glsl */ `
-${NOISE}
-varying vec2 vUv;
-varying vec3 vWorld;
-varying float vDepth;
-void main() {
-	vec2 q = vUv - 0.5;
-	float r = length(q) * 2.0;
-	float ripple = n21(vec2(r * 9.0 - uTime * 0.9, atan(q.y, q.x) * 2.0)) * 0.6
-		+ n21(q * 14.0 + vec2(uTime * 0.2, -uTime * 0.15)) * 0.4;
-	vec3 col = mix(vec3(0.06, 0.12, 0.19), vec3(0.15, 0.26, 0.37), ripple * 0.6);
-	// Foam band at the rim and a churn where the fall lands (back of the pool, +v).
-	float rim = smoothstep(0.78, 0.97, r) * (0.55 + 0.45 * ripple);
-	float churn = smoothstep(0.42, 0.0, length(q - vec2(0.0, 0.36))) * (0.7 + 0.3 * ripple);
-	col = mix(col, vec3(0.74, 0.85, 0.94), max(rim * 0.7, churn));
-	CLASS_OUT(mix(col, uFogColor, fogAmount(vDepth)), ${CLASS.water});
-}
-`;
 
 const BILLBOARD_VERTEX = /* glsl */ `
 attribute vec3 aCentre;
 attribute vec2 aCorner;
 attribute vec3 aColor;
-attribute vec3 aParams; // size, seed, drift
+attribute vec4 aParams; // size, seed, drift, burst
 varying vec2 vCorner;
 varying vec3 vColor;
 varying float vDepth;
@@ -97,14 +32,26 @@ void main() {
 	vec3 up = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
 	vec3 c = aCentre;
 	float seed = aParams.y;
-	c.x += sin(uTime * 0.19 + seed * 6.28) * 0.7 * aParams.z;
-	c.y += (fract(uTime * 0.025 + seed) - 0.5) * 1.2 * aParams.z;
-	c.z += cos(uTime * 0.13 + seed * 3.1) * 0.4 * aParams.z;
-	vec3 p = c + (right * aCorner.x + up * aCorner.y) * aParams.x;
+	float drift = aParams.z;
+	float burst = aParams.w;
+	float size = aParams.x;
+	// Veil: slow wander and rise; halos (drift 0) stay put.
+	float slow = fract(uTime * 0.025 + seed);
+	c.x += sin(uTime * 0.19 + seed * 6.28) * 0.7 * drift;
+	c.y += (slow - 0.5) * 1.2 * drift;
+	c.z += cos(uTime * 0.13 + seed * 3.1) * 0.4 * drift;
+	// Burst: billows up, out and across the water from the plunge, growing as it fades. Each
+	// puff has its own rise (some climb the sides of the fall) and reach (some drift forward).
+	float life = fract(uTime * 0.09 + seed);
+	float rise = mix(0.3, 2.8, fract(seed * 7.31));
+	float reach = mix(0.2, 2.8, fract(seed * 3.77));
+	c += vec3((seed - 0.5) * 3.4, rise, reach) * life * burst;
+	size *= 1.0 + 1.5 * life * burst;
+	vec3 p = c + (right * aCorner.x + up * aCorner.y) * size;
 	vCorner = aCorner;
-	// Mist fades in and out over its slow rise; halos (drift 0) stay steady.
-	float life = mix(1.0, sin(fract(uTime * 0.025 + seed) * 3.14159), aParams.z);
-	vColor = aColor * life;
+	float fadeVeil = mix(1.0, sin(slow * 3.14159), drift);
+	float fadeBurst = mix(1.0, sin(life * 3.14159), burst);
+	vColor = aColor * fadeVeil * fadeBurst;
 	vec4 view = viewMatrix * vec4(p, 1.0);
 	vDepth = -view.z;
 	gl_Position = projectionMatrix * view;
@@ -133,102 +80,110 @@ export interface Billboard {
 	strength: number;
 	seed: number;
 	drift: number;
+	/** 1 = mist burst cycle at the plunge (rise, grow, fade); default 0. */
+	burst?: number;
 }
 
-export function createWater(
-	uniforms: ValleyUniforms,
-	options: { lowTier: boolean; halos: Billboard[] }
-) {
-	const { pool, fall } = VALLEY;
-	const meshes: Mesh[] = [];
-
-	// Waterfall: strip from the lip down the gully to the pool, bulging slightly forward.
-	const fallGeometry = new PlaneGeometry(fall.width, 1, 1, 32);
-	const fp = fallGeometry.attributes.position;
-	const lipY = heightAt(fall.x, fall.topZ) + 0.15;
-	for (let i = 0; i < fp.count; i++) {
-		const t = 0.5 - fp.getY(i); // 0 at the lip, 1 at the pool
-		const z = fall.topZ + (fall.footZ - fall.topZ) * t + Math.sin(Math.PI * t) * 0.45 + 0.35;
-		const y = lipY + (pool.y - lipY) * Math.pow(t, 1.15);
-		fp.setXYZ(i, fp.getX(i) * (0.85 + t * 0.35), y, z);
-	}
-	fallGeometry.computeVertexNormals();
-	meshes.push(
-		new Mesh(
-			fallGeometry,
-			valleyMaterial(uniforms, {
-				vertexShader: WATER_VERTEX,
-				fragmentShader: FALL_FRAGMENT,
-				side: DoubleSide
-			})
-		)
-	);
-
-	// Pool: a flat disc slightly larger than the basin's waterline.
-	const poolGeometry = new CircleGeometry(pool.r, options.lowTier ? 36 : 56);
-	poolGeometry.rotateX(-Math.PI / 2);
-	poolGeometry.translate(pool.x, pool.y, pool.z);
-	meshes.push(
-		new Mesh(
-			poolGeometry,
-			valleyMaterial(uniforms, { vertexShader: WATER_VERTEX, fragmentShader: POOL_FRAGMENT })
-		)
-	);
-
-	// Mist around the fall's foot and over the pool, plus the lantern halos: one draw.
-	const mistColour = displayColor('#9fb3c6');
-	const mist: Billboard[] = Array.from({ length: options.lowTier ? 50 : 84 }, (_, i) => {
-		const r = Math.sqrt(hash(i, 1)) * (pool.r + 1.2);
-		const a = hash(i, 2) * Math.PI * 2;
-		const x = pool.x + Math.cos(a) * r * 1.3;
-		const z = pool.z - 0.9 + Math.sin(a) * r * 0.8;
+function mistBillboards(lowTier: boolean): Billboard[] {
+	const colour = displayColor('#b4c8dc');
+	const main = WATER_LOBES[0];
+	// Big soft cloud around the foot, spread over the fall's full width at the water.
+	const burst = Array.from({ length: lowTier ? 36 : 64 }, (_, i): Billboard => {
+		const a = hash(i, 7) * Math.PI * 2;
+		const r = Math.sqrt(hash(i, 8));
 		return {
-			centre: { x, y: pool.y + 0.4 + hash(i, 3) * 1.8, z },
-			size: 0.8 + hash(i, 4) * 1.5,
-			colour: mistColour,
-			strength: 0.07 + hash(i, 5) * 0.06,
+			centre: {
+				x: PLUNGE.x + Math.cos(a) * r * PLUNGE.rx * 1.3,
+				y: WATER_Y + 0.1 + hash(i, 9) * 1.1,
+				z: PLUNGE.z + Math.sin(a) * r * PLUNGE.rz
+			},
+			size: 1.2 + hash(i, 10) * 1.8,
+			colour,
+			strength: 0.02 + hash(i, 11) * 0.032,
+			seed: hash(i, 12),
+			drift: 0,
+			burst: 1
+		};
+	});
+	// Veil drifting across the water, denser toward the fall.
+	const veil = Array.from({ length: lowTier ? 30 : 50 }, (_, i): Billboard => {
+		const r = Math.sqrt(hash(i, 1));
+		const a = hash(i, 2) * Math.PI * 2;
+		const toFall = hash(i, 13) * 0.6;
+		return {
+			centre: {
+				x: main.x + Math.cos(a) * r * main.rx * 1.05 * (1 - toFall * 0.5),
+				y: WATER_Y + 0.3 + hash(i, 3) * 1.4,
+				z: main.z - 0.4 - toFall * 1.2 + Math.sin(a) * r * main.rz * 1.1
+			},
+			size: 1.1 + hash(i, 4) * 1.8,
+			colour,
+			strength: 0.018 + hash(i, 5) * 0.026,
 			seed: hash(i, 6),
 			drift: 1
 		};
 	});
-	const items = [...mist, ...options.halos];
+	return [...burst, ...veil];
+}
+
+/** Each light gets two soft glows: a tight core and a wide faint bleed into the fog. */
+function warmGlows(halos: Billboard[]): Billboard[] {
+	return halos.flatMap((h) => [
+		{ ...h, size: h.size * 1.1, strength: h.strength * 0.55 },
+		{ ...h, size: h.size * 3.2, strength: h.strength * 0.18 }
+	]);
+}
+
+function billboardMesh(uniforms: ValleyUniforms, items: Billboard[]) {
 	const quad = [-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1];
 	const centre = new Float32Array(items.length * 18);
 	const corner = new Float32Array(items.length * 12);
 	const colour = new Float32Array(items.length * 18);
-	const params = new Float32Array(items.length * 18);
+	const params = new Float32Array(items.length * 24);
 	items.forEach((item, k) => {
 		for (let v = 0; v < 6; v++) {
 			const o = k * 6 + v;
 			centre.set([item.centre.x, item.centre.y, item.centre.z], o * 3);
 			corner.set([quad[v * 2], quad[v * 2 + 1]], o * 2);
-			colour.set(
-				[
-					item.colour.r * item.strength,
-					item.colour.g * item.strength,
-					item.colour.b * item.strength
-				],
-				o * 3
-			);
-			params.set([item.size, item.seed, item.drift], o * 3);
+			const s = item.strength;
+			colour.set([item.colour.r * s, item.colour.g * s, item.colour.b * s], o * 3);
+			params.set([item.size, item.seed, item.drift, item.burst ?? 0], o * 4);
 		}
 	});
-	const boards = new BufferGeometry();
-	boards.setAttribute('position', new Float32BufferAttribute(centre, 3));
-	boards.setAttribute('aCentre', new Float32BufferAttribute(centre, 3));
-	boards.setAttribute('aCorner', new Float32BufferAttribute(corner, 2));
-	boards.setAttribute('aColor', new Float32BufferAttribute(colour, 3));
-	boards.setAttribute('aParams', new Float32BufferAttribute(params, 3));
-	const billboards = new Mesh(
-		boards,
+	const geometry = new BufferGeometry();
+	geometry.setAttribute('position', new Float32BufferAttribute(centre, 3));
+	geometry.setAttribute('aCentre', new Float32BufferAttribute(centre, 3));
+	geometry.setAttribute('aCorner', new Float32BufferAttribute(corner, 2));
+	geometry.setAttribute('aColor', new Float32BufferAttribute(colour, 3));
+	geometry.setAttribute('aParams', new Float32BufferAttribute(params, 4));
+	const mesh = new Mesh(
+		geometry,
 		valleyMaterial(uniforms, {
 			...KEEP_CLASS,
 			vertexShader: BILLBOARD_VERTEX,
 			fragmentShader: BILLBOARD_FRAGMENT
 		})
 	);
-	billboards.frustumCulled = false;
-	billboards.renderOrder = 2;
-	meshes.push(billboards);
-	return meshes;
+	mesh.frustumCulled = false;
+	mesh.renderOrder = 2;
+	// Halos and mist also glow in the water's reflection.
+	mesh.layers.enable(REFLECT_LAYER);
+	return mesh;
+}
+
+export function createWater(
+	uniforms: ValleyUniforms,
+	options: { lowTier: boolean; halos: Billboard[] }
+): ValleyPart {
+	const fall = createWaterfall(uniforms, options.lowTier);
+	const surface = createWaterSurface(uniforms, options.lowTier);
+	const boards = billboardMesh(uniforms, [
+		...mistBillboards(options.lowTier),
+		...warmGlows(options.halos)
+	]);
+	return {
+		meshes: [...fall.meshes, ...surface.meshes, boards],
+		beforeRender: surface.beforeRender,
+		dispose: surface.dispose
+	};
 }

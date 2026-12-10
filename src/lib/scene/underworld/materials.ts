@@ -7,20 +7,29 @@ import {
 	Vector3,
 	ZeroFactor,
 	type Color,
+	type Mesh,
+	type PerspectiveCamera,
+	type Points,
+	type WebGLRenderer,
 	type ShaderMaterialParameters
 } from 'three';
 import { CLASS, CLASS_PRELUDE } from '../ascii/ascii-shaders';
 import { displayColor } from '../color';
 import { VALLEY_FOG } from '../timing';
+import { FALL } from './layout';
+import { LANTERN_COLOURS, PALETTE } from './palette';
 
 /**
- * Shared valley shading: custom ShaderMaterials (no three lights). Cold moonlight, two lantern
- * point terms, exp2 fog toward VALLEY_FOG plus a low height fog in the valley floor. Every
- * material writes its material class into alpha (see ascii-shaders.ts).
+ * Shared valley shading: custom ShaderMaterials (no three lights). Cold moonlight with a rim
+ * term (dark masses, bright ice-blue ridges), two lantern point terms, navy atmosphere (low
+ * mist, height haze) and exp2 fog toward VALLEY_FOG. Every material writes its material class
+ * into alpha (see ascii-shaders.ts).
  */
 
 export const FOG_DENSITY = 0.028;
-export const LANTERN_COLOURS = ['#ffda66', '#f0a538'] as const;
+
+/** three.js layer for meshes that appear in the water's planar reflection (also on layer 0). */
+export const REFLECT_LAYER = 1;
 
 export interface ValleyUniforms {
 	uFogColor: { value: Color };
@@ -30,19 +39,32 @@ export interface ValleyUniforms {
 	uWind: { value: number };
 	uLanternPos: { value: Vector3[] };
 	uLanternCol: { value: Color[] };
+	/** Hut windows: a small warm spill on the hut fronts and nearby rock. */
+	uWindowPos: { value: Vector3[] };
 }
 
-export function createValleyUniforms(lanterns: Vector3[]): ValleyUniforms {
+const FAR = new Vector3(0, -1000, 0);
+
+export function createValleyUniforms(lanterns: Vector3[], windows: Vector3[] = []): ValleyUniforms {
 	return {
 		uFogColor: { value: displayColor(VALLEY_FOG) },
-		uHeightFogColor: { value: displayColor('#18232d') },
+		uHeightFogColor: { value: displayColor('#1a2735') },
 		uFogDensity: { value: FOG_DENSITY },
 		uTime: { value: 0 },
 		uWind: { value: 1 },
 		uLanternPos: { value: lanterns },
-		uLanternCol: { value: LANTERN_COLOURS.map(displayColor) }
+		uLanternCol: { value: LANTERN_COLOURS.map(displayColor) },
+		uWindowPos: { value: [0, 1].map((i) => windows[i] ?? FAR.clone()) }
 	};
 }
+
+/** A display-space hex as a GLSL vec3 literal body ("r, g, b"). */
+export function glslColor(hex: string) {
+	const c = displayColor(hex);
+	return `${c.r.toFixed(4)}, ${c.g.toFixed(4)}, ${c.b.toFixed(4)}`;
+}
+
+const f2 = (n: number) => n.toFixed(2);
 
 const COMMON = /* glsl */ `
 uniform vec3 uFogColor;
@@ -52,23 +74,63 @@ uniform float uTime;
 uniform float uWind;
 uniform vec3 uLanternPos[2];
 uniform vec3 uLanternCol[2];
-const vec3 MOON_DIR = vec3(-0.36, 0.8, 0.48);
+uniform vec3 uWindowPos[2];
+// Cold moon high on the left, a little behind the wall: tops and the edges turned toward it
+// catch light, faces toward the camera stay in shadow (dark masses with bright rims).
+const vec3 MOON_DIR = vec3(-0.5, 0.78, -0.2);
 const vec3 MOON_TINT = vec3(0.6, 0.72, 0.95);
+const vec3 ICE = vec3(${glslColor(PALETTE.moon)});
+const vec3 SHADOW = vec3(${glslColor(PALETTE.shadow)});
+const vec3 HAZE = vec3(${glslColor('#122033')});
+const vec3 WINDOW_COL = vec3(${glslColor(PALETTE.amberDeep)});
+const vec2 FALL_FOOT = vec2(${f2(FALL.x)}, ${f2(FALL.footZ)});
 
 float fogAmount(float depth) {
 	float d = uFogDensity * depth;
 	return clamp(1.0 - exp(-d * d), 0.0, 1.0);
 }
 
-/** Exp2 distance fog toward VALLEY_FOG plus a low height fog over the valley floor. */
+/** 0 at rest, 1 when the transition has thickened the fog fully (p = 1, see index.ts). */
+float fogTransition() {
+	return clamp((uFogDensity / ${FOG_DENSITY.toFixed(4)} - 1.0) / 3.5, 0.0, 1.0);
+}
+
+/**
+ * Navy atmosphere: a low mist over the valley floor (taller and denser over the water and the
+ * fall's foot), a haze thickening with height on the wall, then exp2 distance fog toward
+ * VALLEY_FOG last (so a full fog amount still paints exactly uFogColor at p = 1).
+ */
 vec3 applyFog(vec3 col, vec3 world, float depth) {
-	float low = (1.0 - smoothstep(-0.6, 2.2, world.y)) * 0.5 * (1.0 - exp(-depth * 0.07));
-	col = mix(col, uHeightFogColor, low);
+	float reach = 1.0 - exp(-depth * 0.07);
+	vec2 f = (world.xz - FALL_FOOT) * vec2(0.42, 0.85);
+	float foot = exp(-dot(f, f));
+	float low = 1.0 - smoothstep(-0.6, 1.6 + 2.2 * foot, world.y);
+	col = mix(col, uHeightFogColor, low * (0.36 + 0.44 * foot) * reach);
+	col = mix(col, HAZE, smoothstep(3.0, 16.0, world.y) * 0.45 * reach);
 	return mix(col, uFogColor, fogAmount(depth));
 }
 
 vec3 moonLight(vec3 n) {
 	return (0.55 + 0.9 * max(dot(n, normalize(MOON_DIR)), 0.0)) * mix(vec3(1.0), MOON_TINT, 0.6);
+}
+
+/**
+ * High-contrast moon shading for solid surfaces. albedo: base colour; v: unit vector toward
+ * the eye; rimK 0..1: how strongly ridges and silhouettes facing the moon flare to ice-blue
+ * (rock 1, ground less, vegetation faint). Faces away from the moon sit near SHADOW.
+ */
+vec3 moonShade(vec3 albedo, vec3 n, vec3 v, float rimK) {
+	float t = dot(n, normalize(MOON_DIR));
+	// Rock albedo luma ≈ 0.15: the side away from the moon goes black (< 0.035, no glyphs), the
+	// body ramps 0.05 → 0.12 along the moon direction, faces toward the moon reach ~0.2-0.35.
+	float body = 0.3 * smoothstep(-0.55, -0.2, t) + 0.6 * smoothstep(-0.2, 0.45, t);
+	float top = 0.9 * smoothstep(0.5, 0.97, t);
+	vec3 light = vec3(body) + top * mix(vec3(1.0), MOON_TINT, 0.5);
+	// Silhouette band (grazing view) on the moon side only, plus a glint on top ridges.
+	float edge = smoothstep(0.55, 0.95, 1.0 - clamp(dot(n, v), 0.0, 1.0));
+	float rim = edge * smoothstep(0.1, 0.6, t + 0.25 * n.y);
+	float ridge = pow(max(t, 0.0), 8.0) * smoothstep(0.5, 0.95, n.y);
+	return SHADOW * 0.5 + albedo * light + ICE * rimK * (rim * 0.4 + ridge * 0.15);
 }
 
 vec3 lantern(vec3 p, vec3 n) {
@@ -77,39 +139,51 @@ vec3 lantern(vec3 p, vec3 n) {
 		vec3 d = uLanternPos[i] - p;
 		float lam = max(dot(n, normalize(d)), 0.0) * 0.7 + 0.3;
 		float flicker = 0.93 + 0.07 * sin(uTime * (7.0 + float(i) * 2.3) + float(i) * 4.0);
-		sum += uLanternCol[i] * lam * flicker * 1.7 / (1.0 + dot(d, d) * 0.8);
+		sum += uLanternCol[i] * lam * flicker * 1.5 / (1.0 + dot(d, d) * 0.6);
+		vec3 w = uWindowPos[i] - p;
+		float wl = max(dot(n, normalize(w)), 0.0) * 0.8 + 0.2;
+		sum += WINDOW_COL * wl * 0.5 / (1.0 + dot(w, w) * 1.4);
 	}
 	return sum;
 }
 `;
 
-/** Lit static geometry (terrain, rocks, huts): attributes position, normal, aColor. */
+/**
+ * Lit static geometry (terrain, rocks, huts): attributes position, normal, aColor and aSurf
+ * (x: plant amount 0..1, class plant above 0.5 else ground/rock; y: rim strength 0..1).
+ */
 export const LIT_VERTEX = /* glsl */ `
 attribute vec3 aColor;
+attribute vec2 aSurf;
 varying vec3 vColor;
 varying vec3 vWorld;
 varying vec3 vNormal;
+varying vec2 vSurf;
 varying float vDepth;
 void main() {
 	vec4 world = modelMatrix * vec4(position, 1.0);
 	vWorld = world.xyz;
 	vNormal = normalize(mat3(modelMatrix) * normal);
 	vColor = aColor;
+	vSurf = aSurf;
 	vec4 view = viewMatrix * world;
 	vDepth = -view.z;
 	gl_Position = projectionMatrix * view;
 }
 `;
 
+/** Moon + rim + lanterns + fog; class from vSurf.x (plant above 0.5, else ground/rock). */
 export const LIT_FRAGMENT = /* glsl */ `
 varying vec3 vColor;
 varying vec3 vWorld;
 varying vec3 vNormal;
+varying vec2 vSurf;
 varying float vDepth;
 void main() {
 	vec3 n = normalize(vNormal);
-	vec3 col = vColor * moonLight(n) + lantern(vWorld, n) * (vColor * 2.2 + 0.035);
-	CLASS_OUT(applyFog(col, vWorld, vDepth), ${CLASS.ground});
+	vec3 v = normalize(cameraPosition - vWorld);
+	vec3 col = moonShade(vColor, n, v, vSurf.y) + lantern(vWorld, n) * (vColor * 2.4 + 0.03);
+	CLASS_OUT(applyFog(col, vWorld, vDepth), vSurf.x > 0.5 ? ${CLASS.plant} : ${CLASS.ground});
 }
 `;
 
@@ -135,6 +209,18 @@ export const KEEP_CLASS = {
 	blendDstAlpha: OneFactor
 } as const;
 
+/**
+ * A valley module's output: its drawables (geometry + material disposed by the valley) plus
+ * optional hooks. `beforeRender` runs every resting frame before the scene goes into sceneRT
+ * (e.g. the planar reflection pass); `dispose` frees anything beyond the drawables (render
+ * targets, extra textures).
+ */
+export interface ValleyPart {
+	meshes: (Mesh | Points)[];
+	beforeRender?(renderer: WebGLRenderer, camera: PerspectiveCamera): void;
+	dispose?(): void;
+}
+
 export function valleyMaterial(
 	uniforms: ValleyUniforms,
 	params: ShaderMaterialParameters & { vertexShader: string; fragmentShader: string }
@@ -156,6 +242,28 @@ export function paint(geometry: BufferGeometry, colour: Color | ((i: number) => 
 	geometry.setAttribute('aColor', new Float32BufferAttribute(out, 3));
 	return geometry;
 }
+
+/**
+ * `aSurf` attribute for the lit material: plant amount (class plant above 0.5) and rim
+ * strength, constant or per vertex.
+ */
+export function surface(
+	geometry: BufferGeometry,
+	value: readonly [plant: number, rim: number] | ((i: number) => readonly [number, number])
+) {
+	const count = geometry.attributes.position.count;
+	const out = new Float32Array(count * 2);
+	for (let i = 0; i < count; i++) {
+		const [plant, rim] = typeof value === 'function' ? value(i) : value;
+		out[i * 2] = plant;
+		out[i * 2 + 1] = rim;
+	}
+	geometry.setAttribute('aSurf', new Float32BufferAttribute(out, 2));
+	return geometry;
+}
+
+/** Attribute set of the lit/warm materials (for `merge`). */
+export const LIT_ATTRIBUTES = ['position', 'normal', 'aColor', 'aSurf'];
 
 /**
  * Merges geometries into one non-indexed geometry with the given attributes (one draw call).

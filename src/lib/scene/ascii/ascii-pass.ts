@@ -2,6 +2,7 @@ import {
 	BufferGeometry,
 	Camera,
 	Float32BufferAttribute,
+	LinearFilter,
 	Mesh,
 	NearestFilter,
 	RGBAFormat,
@@ -9,28 +10,33 @@ import {
 	ShaderMaterial,
 	UnsignedByteType,
 	Vector2,
+	Vector3,
 	WebGLRenderTarget,
 	type Object3D,
 	type WebGLRenderer
 } from 'three';
 import { displayColor } from '../color';
 import { ease, VALLEY_FOG } from '../timing';
-import { CELL_FRAGMENT, PIXEL_FRAGMENT, POST_VERTEX, REGIME } from './ascii-shaders';
+import { CELL_FRAGMENT, PIXEL_FRAGMENT, POST_VERTEX, ROCK } from './ascii-shaders';
 import { createGlyphAtlas, type GlyphAtlas } from './glyph-atlas';
 
 /**
- * Own ASCII pass (no EffectComposer):
- *  1. the scene renders into a low-resolution `sceneRT` (class in alpha);
- *  2. a cell pass resolves every cell once (average colour, class, halo, gradient, glyph or
- *     regime) into a tiny `cellRT` sized to the cell grid (two texels per cell);
- *  3. a pixel pass draws one non-indexed 3-vertex triangle to the default framebuffer, reading
- *     two cell texels + one atlas texel (one sceneRT texel on dither/water cells only).
+ * Own ASCII pass (no EffectComposer), selective by material class (Phase 2.5):
+ *  1. the scene renders into `sceneRT` at (near) full resolution (class in alpha);
+ *  2. a cell pass resolves every cell once (rock average + glyph code, overlay glyph for
+ *     water / warm halo / sparkle) into a tiny `cellRT` sized to the cell grid (two texels per cell);
+ *  3. a pixel pass draws one non-indexed 3-vertex triangle to the default framebuffer: each pixel
+ *     reads its own sceneRT texel (class decides: rock → cell glyph, plant/sky/water → the fine
+ *     pixel), the two cell texels, the atlas, then applies the palette grade.
  * Cell sizes are CSS px; the shaders work in device px.
  */
 
-/** Base cell edge in CSS px. Low tier stays ≥ 6 (plan §2.5). */
-export const CELL = { desktop: 9, low: 7, transition: 16, nearScale: 0.75, nearBand: 0.28 };
-export const RT_SCALE = { desktop: 0.5, low: 0.33 };
+/** Rock glyph cell edge in CSS px (resting) and at the end of a transition. */
+export const CELL = { desktop: 8, low: 7, transition: 16 };
+/** sceneRT scale; `software` applies on a software rasteriser (SwiftShader etc.), any tier. */
+export const RT_SCALE = { desktop: 1, low: 0.66, software: 0.5 };
+/** Transition progress by which every class has turned into glyphs. */
+const ALL_GLYPH_AT = 0.3;
 
 export interface AsciiPass {
 	readonly target: WebGLRenderTarget;
@@ -54,6 +60,14 @@ export interface AsciiPass {
 	dispose(): void;
 }
 
+/** True when the context is a CPU rasteriser, where full-resolution frames are far too slow. */
+function isSoftware(renderer: WebGLRenderer) {
+	const gl = renderer.getContext();
+	const info = gl.getExtension('WEBGL_debug_renderer_info');
+	const name = String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
+	return /swiftshader|llvmpipe|softpipe|software/i.test(name);
+}
+
 function target(depthBuffer: boolean) {
 	return new WebGLRenderTarget(1, 1, {
 		format: RGBAFormat,
@@ -67,8 +81,15 @@ function target(depthBuffer: boolean) {
 }
 
 export async function createAsciiPass(options: { lowTier: boolean }): Promise<AsciiPass> {
-	const atlas = await createGlyphAtlas({ tile: options.lowTier ? 16 : 24 });
+	// Atlas tile ≈ 2× the on-screen cell (device px), so linear minification stays clean.
+	const ratio = Math.min(window.devicePixelRatio || 1, options.lowTier ? 1 : 1.5);
+	const base = options.lowTier ? CELL.low : CELL.desktop;
+	const tile = Math.min(32, Math.max(12, Math.round(base * ratio * 2)));
+	const atlas = await createGlyphAtlas({ tile });
 	const sceneRT = target(true);
+	// Below full resolution the pixel pass upscales colour bilinearly (class reads stay texelFetch).
+	sceneRT.texture.minFilter = LinearFilter;
+	sceneRT.texture.magFilter = LinearFilter;
 	const cellRT = target(false);
 
 	const geometry = new BufferGeometry();
@@ -77,11 +98,10 @@ export async function createAsciiPass(options: { lowTier: boolean }): Promise<As
 	const grid = {
 		uResolution: { value: new Vector2(1, 1) },
 		uCell: { value: 8 },
-		uNearCell: { value: 6 },
-		uNearEdge: { value: 0 },
-		uNearRows: { value: 0 }
+		uAllGlyph: { value: 0 }
 	};
 	const time = { value: 0 };
+	const mossTile = (glyph: string) => Math.max(1, atlas.ramp.indexOf(glyph));
 	const cellMaterial = new ShaderMaterial({
 		vertexShader: POST_VERTEX,
 		fragmentShader: CELL_FRAGMENT,
@@ -89,7 +109,9 @@ export async function createAsciiPass(options: { lowTier: boolean }): Promise<As
 			...grid,
 			uScene: { value: sceneRT.texture },
 			uTime: time,
-			uDark: { value: new Vector2(REGIME.darkLo, REGIME.darkHi) }
+			uRock: { value: new Vector2(ROCK.floor, ROCK.hi) },
+			// Tiles for mossy rock cells (the ramp is sorted at runtime, so look them up).
+			uMossTiles: { value: new Vector3(mossTile('@'), mossTile('0'), mossTile('o')) }
 		},
 		depthTest: false,
 		depthWrite: false
@@ -103,7 +125,8 @@ export async function createAsciiPass(options: { lowTier: boolean }): Promise<As
 			uScene: { value: sceneRT.texture },
 			uAtlas: { value: atlas.texture },
 			uFogMix: { value: 0 },
-			uFog: { value: displayColor(VALLEY_FOG) }
+			uFog: { value: displayColor(VALLEY_FOG) },
+			uFullRes: { value: 1 }
 		},
 		depthTest: false,
 		depthWrite: false
@@ -118,26 +141,34 @@ export async function createAsciiPass(options: { lowTier: boolean }): Promise<As
 	pixelScene.add(pixelTriangle);
 	const flat = new Camera();
 
-	const view = { width: 1, height: 1, dpr: 1, base: CELL.desktop };
+	const view = { width: 1, height: 1, dpr: 1, base: CELL.desktop, lowTier: false };
+	let software: boolean | null = null;
 	let p = 0;
 
-	/** Grid for a main cell edge (device px): exact tiling of the near band and the main grid. */
+	function sizeScene() {
+		const scale = software ? RT_SCALE.software : view.lowTier ? RT_SCALE.low : RT_SCALE.desktop;
+		const w = Math.max(1, Math.round(view.width * scale));
+		const h = Math.max(1, Math.round(view.height * scale));
+		if (sceneRT.width !== w || sceneRT.height !== h) sceneRT.setSize(w, h);
+		pixelMaterial.uniforms.uFullRes.value = scale >= 1 ? 1 : 0;
+	}
+
+	/** Checked once, on the first compile or render (the pass gets the renderer there). */
+	function detect(renderer: WebGLRenderer) {
+		if (software !== null) return;
+		software = isSoftware(renderer);
+		if (software) sizeScene();
+	}
+
+	/** Grid for a cell edge (device px). */
 	function layout(cell: number) {
-		const edge = Math.floor((view.height * CELL.nearBand) / cell) * cell;
-		const nearRows = edge > 0 ? Math.max(1, Math.round(edge / (cell * CELL.nearScale))) : 0;
-		const near = nearRows > 0 ? edge / nearRows : cell;
-		const cols = Math.ceil(view.width / Math.min(cell, near));
-		const rows = nearRows + Math.ceil((view.height - edge) / cell);
-		return { cell, edge, near, nearRows, cols, rows };
+		return { cell, cols: Math.ceil(view.width / cell), rows: Math.ceil(view.height / cell) };
 	}
 
 	function updateCells() {
 		const css = view.base + (CELL.transition - view.base) * ease.smooth(0, 1, p);
 		const g = layout(Math.max(2, css * view.dpr));
 		grid.uCell.value = g.cell;
-		grid.uNearEdge.value = g.edge;
-		grid.uNearCell.value = g.near;
-		grid.uNearRows.value = g.nearRows;
 		if (g.cols * 2 > cellRT.width || g.rows > cellRT.height) {
 			cellRT.setSize(Math.max(cellRT.width, g.cols * 2), Math.max(cellRT.height, g.rows));
 		}
@@ -157,13 +188,13 @@ export async function createAsciiPass(options: { lowTier: boolean }): Promise<As
 		resize(width, height, dpr, lowTier) {
 			const w = Math.max(1, Math.floor(width * dpr));
 			const h = Math.max(1, Math.floor(height * dpr));
-			const scale = lowTier ? RT_SCALE.low : RT_SCALE.desktop;
-			sceneRT.setSize(Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale)));
 			grid.uResolution.value.set(w, h);
 			view.width = w;
 			view.height = h;
 			view.dpr = dpr;
+			view.lowTier = lowTier;
 			view.base = lowTier ? CELL.low : CELL.desktop;
+			sizeScene();
 			// Allocate for the smallest (resting) cells once; transitions only shrink the used area.
 			const g = layout(Math.max(2, view.base * dpr));
 			cellRT.setSize(g.cols * 2, g.rows);
@@ -175,9 +206,11 @@ export async function createAsciiPass(options: { lowTier: boolean }): Promise<As
 		setTransition(next) {
 			p = Math.min(1, Math.max(0, next));
 			pixelMaterial.uniforms.uFogMix.value = p >= 1 ? 1 : ease.smooth(0.45, 1, p);
+			grid.uAllGlyph.value = ease.smooth(0, ALL_GLYPH_AT, p);
 			updateCells();
 		},
 		render(renderer, scene, camera) {
+			detect(renderer);
 			const previous = renderer.getRenderTarget();
 			const autoClear = renderer.autoClear;
 			// At p = 1 the pixel pass paints flat fog: the scene and cell passes are skipped.
@@ -196,6 +229,7 @@ export async function createAsciiPass(options: { lowTier: boolean }): Promise<As
 			renderer.setRenderTarget(previous);
 		},
 		async compile(renderer, scene, camera) {
+			detect(renderer);
 			// Program keys depend on the bound target, so compile each scene against its own.
 			const previous = renderer.getRenderTarget();
 			const jobs: Promise<unknown>[] = [];

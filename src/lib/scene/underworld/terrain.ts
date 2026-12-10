@@ -1,47 +1,24 @@
 import { PlaneGeometry } from 'three';
 import { displayColor } from '../color';
-import { paint } from './materials';
+import {
+	FALL,
+	GRASS,
+	HUT_RADIUS,
+	HUTS,
+	PLUNGE,
+	ROCKS,
+	TREES,
+	WATER_LOBES,
+	WATER_Y,
+	wallFootZ
+} from './layout';
+import { paint, surface } from './materials';
 
 /**
- * Valley layout and terrain. `heightAt` and `walkable` are pure functions (plain maths, no
- * three.js) so Phase 3's horse controller can sample the same ground the mesh is built from.
- * World units: y up, the camera looks toward -z; the waterfall wall is at the back (-z).
+ * Valley ground. `heightAt`, `walkable` and `waterSdf` are pure functions (plain maths, no
+ * three.js) built from `layout.ts`, so Phase 3's horse controller samples the same ground the
+ * mesh is built from. World units: y up, the camera looks toward -z.
  */
-
-export const VALLEY = {
-	/** Pool under the waterfall: centre, radius, water surface height. */
-	pool: { x: 0, z: -5.7, r: 2.6, y: -0.42 },
-	/** Open clearing in front of the pool (the walkable heart of the valley). */
-	clearing: { x: 0, z: -1.0, rx: 6.2, rz: 2.8 },
-	/** Waterfall: top lip and the point where it meets the pool. */
-	fall: { x: 0, topZ: -13.4, footZ: -7.75, width: 2.3 },
-	/** Wall foot: the ground rises steeply behind this z. */
-	wallZ: -7.8,
-	/** Grass band near the camera. */
-	grass: { zMin: 1.4, zMax: 5.6, halfWidth: 13 },
-	/** Huts (centre, facing angle around y) and their lanterns. */
-	huts: [
-		{ id: 'hut-a', x: -6.3, z: -1.9, angle: 0.6, lantern: { x: -4.9, z: -0.9 } },
-		{ id: 'hut-b', x: 6.5, z: -0.6, angle: -0.65, lantern: { x: 5.15, z: 0.45 } }
-	],
-	/** Rock footprints (x, z, radius) matching rocks.ts: the masses framing the fall and strays. */
-	rocks: [
-		{ x: -2.4, z: -9.2, r: 1.3 },
-		{ x: -3.8, z: -8.4, r: 1.9 },
-		{ x: -5.5, z: -9, r: 2.2 },
-		{ x: -6.6, z: -7.2, r: 1.2 },
-		{ x: -7.4, z: -9.9, r: 2.4 },
-		{ x: 2.5, z: -9.1, r: 1.3 },
-		{ x: 4, z: -8.2, r: 1.9 },
-		{ x: 5.7, z: -9.2, r: 2.2 },
-		{ x: 6.9, z: -7, r: 1.1 },
-		{ x: 7.6, z: -9.6, r: 2.3 },
-		{ x: -9.8, z: 2.2, r: 0.9 },
-		{ x: 10.5, z: -3.6, r: 1 },
-		{ x: -2, z: -7.6, r: 0.6 },
-		{ x: 2.2, z: -7.4, r: 0.5 }
-	]
-} as const;
 
 function hash2(x: number, z: number) {
 	const s = Math.sin(x * 127.1 + z * 311.7) * 43758.5453;
@@ -64,7 +41,7 @@ export function vnoise(x: number, z: number) {
 }
 
 /** Low-frequency fBm in about -0.5..0.5. */
-function fbm(x: number, z: number) {
+export function fbm(x: number, z: number) {
 	return (
 		vnoise(x, z) * 0.55 +
 		vnoise(x * 2.1 + 7.3, z * 2.1 - 3.1) * 0.3 +
@@ -73,75 +50,100 @@ function fbm(x: number, z: number) {
 	);
 }
 
-const smooth01 = (t: number) => {
+export const smooth01 = (t: number) => {
 	const x = Math.min(1, Math.max(0, t));
 	return x * x * (3 - 2 * x);
 };
 
-/** Ground height at (x, z). */
+/** Polynomial smooth minimum (k = blend radius). */
+function smin(a: number, b: number, k: number) {
+	const h = Math.min(1, Math.max(0, 0.5 + (0.5 * (b - a)) / k));
+	return b + (a - b) * h - k * h * (1 - h);
+}
+
+/** Approximate signed distance to an axis-aligned ellipse (negative inside). */
+function ellipse(x: number, z: number, cx: number, cz: number, rx: number, rz: number) {
+	return (Math.hypot((x - cx) / rx, (z - cz) / rz) - 1) * Math.min(rx, rz);
+}
+
+/**
+ * Water body as a signed distance (world units): < 0 inside the water. Smooth union of the
+ * layout lobes with a little edge noise, so the shoreline wanders between the rocks.
+ */
+export function waterSdf(x: number, z: number): number {
+	let d = Infinity;
+	for (const l of WATER_LOBES) {
+		const e = ellipse(x, z, l.x, l.z, l.rx, l.rz);
+		d = d === Infinity ? e : smin(d, e, 0.9);
+	}
+	return d + (vnoise(x * 0.8 + 11, z * 0.8 - 4) - 0.5) * 0.55;
+}
+
+/** Ground height at (x, z). Under the water this is the (shallow) bed. */
 export function heightAt(x: number, z: number): number {
-	const { pool, clearing, wallZ } = VALLEY;
-	const bowl = 0.01 * (x * x * 0.55 + (z - 1) * (z - 1) * 0.3);
-	const sides = 0.05 * Math.max(0, Math.abs(x) - 5) ** 2;
-	// Waterfall wall, notched by a gully where the fall runs.
-	const behind = Math.max(0, wallZ - z);
-	const gully = Math.exp(-(x * x) / 2.2);
-	const wall = 1.9 * behind ** 1.15 * (1 - 0.3 * gully);
-	const dp = Math.hypot(x - pool.x, z - pool.z);
-	const basin = -1.05 * smooth01(1 - dp / (pool.r + 1.4));
-	// The clearing and the pool are calmer; the fBm grows toward the slopes.
-	const ex = (x - clearing.x) / clearing.rx;
-	const ez = (z - clearing.z) / clearing.rz;
-	const calm = Math.min(smooth01(Math.hypot(ex, ez) - 0.6), smooth01(dp / (pool.r + 1) - 0.3));
-	const relief = fbm(x * 0.16 + 3, z * 0.16) * (0.35 + 1.1 * calm);
-	return bowl + sides + wall + basin + relief;
+	const w = waterSdf(x, z);
+	// Bed: ≤ 0.32 below the surface (under a horse's knee), a low lip at the waterline.
+	let h = WATER_Y - 0.32 * smooth01(-w / 0.9) + 0.07 * smooth01(w / 0.35);
+	// Inland: grass slope rising toward the camera, side slopes, relief growing away from water.
+	const inland = smooth01(w / 1.3);
+	const gz = Math.max(0, z - GRASS.z0);
+	const slope = 0.27 * gz + 0.022 * gz * gz;
+	const sides = 0.09 * Math.max(0, Math.abs(x) - 7.5) ** 2;
+	const relief = fbm(x * 0.22 + 3, z * 0.22) * (0.25 + 0.6 * smooth01(w / 3));
+	h += inland * (slope + sides + relief);
+	// Back wall rising behind the foot line, capped in a notch where the fall's channel runs.
+	const behind = Math.max(0, wallFootZ(x) - z);
+	const wall = 2.5 * behind ** 1.15 + relief * 2 * smooth01(behind);
+	const notch = Math.exp(-((x - FALL.x) ** 2) / (FALL.halfWidth * FALL.halfWidth * 1.4));
+	const cap = FALL.lipY - 0.25;
+	h += wall + (Math.min(wall, cap) - wall) * notch;
+	return h;
 }
 
 /**
  * Walkable mask as a signed distance (world units): < 0 walkable, > 0 blocked.
- * Walkable = the clearing ∪ a ring around the pool rim; minus the pool interior, rocks and huts.
+ * Walkable = the shallow water clearing, its shore and the lower grass slope; minus the plunge
+ * zone under the fall, rocks, tree trunks and huts.
  */
 export function walkable(x: number, z: number): number {
-	const { pool, clearing, rocks, huts } = VALLEY;
-	const ex = (x - clearing.x) / clearing.rx;
-	const ez = (z - clearing.z) / clearing.rz;
-	const clearingSdf = (Math.hypot(ex, ez) - 1) * Math.min(clearing.rx, clearing.rz);
-	const dp = Math.hypot(x - pool.x, z - pool.z);
-	const rim = Math.abs(dp - (pool.r + 0.6)) - 0.6;
-	let d = Math.min(clearingSdf, rim);
-	d = Math.max(d, pool.r + 0.05 - dp);
-	for (const rock of rocks) d = Math.max(d, rock.r - Math.hypot(x - rock.x, z - rock.z));
-	for (const hut of huts) d = Math.max(d, 1.3 - Math.hypot(x - hut.x, z - hut.z));
+	let d = Math.max(Math.abs(x) - 7.8, z - 3.8, wallFootZ(x) + 0.3 - z);
+	d = Math.max(d, -ellipse(x, z, PLUNGE.x, PLUNGE.z, PLUNGE.rx, PLUNGE.rz));
+	for (const r of ROCKS) if (r.r > 0) d = Math.max(d, r.r - Math.hypot(x - r.x, z - r.z));
+	for (const t of TREES) d = Math.max(d, t.radius * 0.6 - Math.hypot(x - t.x, z - t.z));
+	for (const hut of HUTS) d = Math.max(d, HUT_RADIUS - Math.hypot(x - hut.x, z - hut.z));
 	return d;
 }
 
-/** Terrain mesh with vertex colours: grass, moss, wet stone, slate. */
+/**
+ * Terrain mesh with vertex colours and surface classes: dark emerald ground (class plant),
+ * wet near-black stone at the waterline and slate on the steep wall (class rock, with rims).
+ * The mesh runs from behind the wall (z -22) to past the portrait camera's lowest ray (z 18).
+ */
 export function createTerrainGeometry(lowTier: boolean) {
-	const seg = lowTier ? 64 : 128;
-	const geometry = new PlaneGeometry(60, 46, seg, seg);
+	const geometry = new PlaneGeometry(52, 40, lowTier ? 96 : 160, lowTier ? 120 : 200);
 	geometry.rotateX(-Math.PI / 2);
-	geometry.translate(0, 0, -5);
+	geometry.translate(0, 0, -2);
 	const pos = geometry.attributes.position;
 	for (let i = 0; i < pos.count; i++) pos.setY(i, heightAt(pos.getX(i), pos.getZ(i)));
 	geometry.computeVertexNormals();
+	geometry.deleteAttribute('uv');
 	const normal = geometry.attributes.normal;
-	const grass = displayColor('#1b2e22');
-	const moss = displayColor('#27392b');
-	const wet = displayColor('#1e2630');
-	const slate = displayColor('#2f343c');
-	const { pool, fall } = VALLEY;
-	return paint(geometry, (i) => {
+	const ground = displayColor('#0a1a0f');
+	const moss = displayColor('#163a1c');
+	const wet = displayColor('#05080c');
+	const slate = displayColor('#1a2028');
+	const plant = new Float32Array(pos.count);
+	const rim = new Float32Array(pos.count);
+	paint(geometry, (i) => {
 		const x = pos.getX(i);
 		const z = pos.getZ(i);
-		const steep = 1 - normal.getY(i);
-		const n = vnoise(x * 0.45, z * 0.45);
-		const c = grass.clone().lerp(moss, n);
-		// Steep ground turns to slate; near the water it is wet dark stone.
-		c.lerp(slate, smooth01((steep - 0.18) * 3.5));
-		const nearWater = Math.max(
-			smooth01(1 - (Math.hypot(x - pool.x, z - pool.z) - pool.r) / 1.6),
-			smooth01(1 - Math.abs(x - fall.x) / 2.6) * smooth01((fall.footZ + 0.5 - z) / 2)
-		);
-		return c.lerp(wet, nearWater * 0.85);
+		const steep = smooth01((1 - normal.getY(i) - 0.22) * 4);
+		const wetness = smooth01(1 - waterSdf(x, z) / 0.7);
+		plant[i] = (1 - steep) * (1 - wetness);
+		rim[i] = 0.06 + 0.7 * steep + 0.4 * wetness;
+		const c = ground.clone().lerp(moss, smooth01(vnoise(x * 0.45, z * 0.45) * 1.6 - 0.4) * 0.8);
+		c.lerp(slate, steep * (0.7 + 0.3 * vnoise(x * 1.3 + 5, z * 1.3)));
+		return c.lerp(wet, wetness * 0.9);
 	});
+	return surface(geometry, (i) => [plant[i], rim[i]]);
 }

@@ -7,9 +7,9 @@ import fontUrl from '@fontsource/dm-mono/files/dm-mono-latin-400-normal.woff2?ur
  * font has not loaded after 1.5 s the atlas is drawn with the generic monospace instead.
  *
  * Layout: one row-major grid of square tiles, flipY off (v = 0 is the canvas top).
- *   tiles [0, RAMP_N)            the luminance ramp, sorted by measured pixel coverage
- *   tiles [WATER_BASE, +7)       water: sparkles · + * ✦, then vertical | : !
- *   tiles [PLANT_BASE, +7)       plant: | / \ ' , ; "
+ *   tiles [0, RAMP_N)              the luminance ramp (rock texture), sorted by pixel coverage
+ *   tiles [WATER_BASE, +SPARK_N)   sparkles · + * ✦ o @ = (spray, foam, grass sparkles)
+ *   tiles [WATER_BASE + SPARK_N, +3)  vertical flow streaks | : ! (the bright fall)
  * Warm light uses the densest ramp tiles (the last WARM_N of the ramp).
  */
 
@@ -17,18 +17,18 @@ const ATLAS_FAMILY = 'Ozerk Atlas Mono';
 const FONT_TIMEOUT = 1500;
 
 /** The user's ramp; the leading space is the empty glyph. Sorted at runtime by coverage. */
-export const RAMP = ' .:-=+*#%@cwoxeu80B';
-export const WATER_GLYPHS = ['·', '+', '*', '✦', '|', ':', '!'] as const;
-export const PLANT_GLYPHS = ['|', '/', '\\', "'", ',', ';', '"'] as const;
+export const RAMP = " .'`:-=+*#%@cwoxeu80B";
+export const WATER_GLYPHS = ['·', '+', '*', '✦', 'o', '@', '=', '|', ':', '!'] as const;
 /** Glyphs drawn with canvas paths (not in DM Mono's Latin subset). */
 const PATH_GLYPHS = new Set(['✦']);
 
 export const ATLAS = {
 	rampN: RAMP.length,
 	waterBase: RAMP.length,
-	plantBase: RAMP.length + WATER_GLYPHS.length,
+	/** Sparkle glyphs at the start of the water tiles; the streaks follow. */
+	sparkN: 7,
 	warmN: 6,
-	count: RAMP.length + WATER_GLYPHS.length + PLANT_GLYPHS.length,
+	count: RAMP.length + WATER_GLYPHS.length,
 	cols: 8
 } as const;
 export const ATLAS_ROWS = Math.ceil(ATLAS.count / ATLAS.cols);
@@ -132,7 +132,7 @@ export async function createGlyphAtlas(options: { tile?: number } = {}): Promise
 	if (!ctx) throw new Error('2d canvas unavailable');
 
 	const setup = () => {
-		ctx.font = `400 ${Math.round(tile * 0.78)}px ${family}`;
+		ctx.font = `400 ${Math.round(tile * 1.02)}px ${family}`;
 		ctx.textAlign = 'center';
 		ctx.textBaseline = 'middle';
 		ctx.fillStyle = '#fff';
@@ -148,7 +148,7 @@ export async function createGlyphAtlas(options: { tile?: number } = {}): Promise
 	measured.sort((a, b) => a.coverage - b.coverage || a.i - b.i);
 	const ramp = measured.map((entry) => entry.glyph);
 	const coverage = measured.map((entry) => entry.coverage);
-	const tiles = [...ramp, ...WATER_GLYPHS, ...PLANT_GLYPHS];
+	const tiles = [...ramp, ...WATER_GLYPHS];
 
 	const paint = () => {
 		ctx.clearRect(0, 0, canvas.width, canvas.height);
