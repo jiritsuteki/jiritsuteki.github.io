@@ -8,7 +8,7 @@ import { diveButton, openHome, panelToggle, scene, skipIntro } from './helpers';
  * opt-in probe (`window.__underworldProbe`, written only when a test installs it).
  */
 
-type Probe = { ready?: boolean; input?: boolean; x?: number; z?: number };
+type Probe = { ready?: boolean; input?: boolean; x?: number; z?: number; steps?: number };
 
 declare global {
 	interface Window {
@@ -71,6 +71,11 @@ test.describe('horse input after the dive', () => {
 
 		const keys = await holdKey(page, 'w', 1200);
 		expect(moved(keys.before, keys.after), 'W moves the horse').toBeGreaterThan(0.5);
+		// Adım 3: the footfall hook fires while it moves (four hooves per stride).
+		expect(
+			(keys.after.steps ?? 0) - (keys.before.steps ?? 0),
+			'hoof landings while trotting'
+		).toBeGreaterThanOrEqual(4);
 
 		const tap = await tapGround(page);
 		expect(moved(tap.before, tap.after), 'a tap sends the horse').toBeGreaterThan(0.3);

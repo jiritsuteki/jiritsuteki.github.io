@@ -1,32 +1,37 @@
 import { heightAt, walkable, waterAt } from '../terrain';
 import { HORSE_START, SOFT_BLOCKS } from '../world-map';
+import { MOTION } from './gait';
 import type { HorsePose } from './horse';
 
 /**
- * Horse movement (Phase 3A): keys give a world direction (screen-relative; the follow camera
+ * Horse movement. Phase 3A: keys give a world direction (screen-relative; the follow camera
  * looks down -z, so "up" is -z), Shift gallops; a click sets a target the horse trots to,
  * steering round obstacles with a short look-ahead and giving up when it stops making progress.
  * Collision reads the baked walkable distance: a blocked step slides along the obstacle (its
- * gradient) instead of stopping dead. Wading (inside the creek or pool) slows it to 0.7×.
+ * gradient) instead of stopping dead. Wading (inside the creek or pool) slows it.
  * Phase 3B: soft blocks (`SOFT_BLOCKS`, the Sealed Gate first) ease the speed down while the
  * horse heads into one and hold it still a little in front: no bounce, no push.
+ *
+ * Adım 3 (motion): input only sets a goal heading and a cruise speed. The horse always moves
+ * along its nose (no sideways slide); its yaw rate is a spring toward the goal, capped by
+ * speed / turn radius (almost on the spot at a walk, a wide arc at the gallop), and a goal far
+ * off the nose slows it so it turns tighter. Speed follows a critically damped spring, so
+ * starting and stopping are S-curves. Tunables: `MOTION` in ./gait.ts.
  */
 
-export const WALK = 1.5;
-export const TROT = 2.9;
-export const GALLOP = 6.8;
-const WADE = 0.7;
+const { speed: SPEED, radius: RADII } = MOTION;
 /** Body radius kept clear of obstacles. */
 const RADIUS = 0.45;
-const ACCEL = 5.5;
-const DECEL = 7.5;
-const TURN = 4.6;
-const TURN_GALLOP = 2.8;
 const ARRIVE = 0.35;
+/** Click targets: walk the last stretch, and brake early enough to stop on the spot. */
+const WALK_NEAR = 2.2;
+const ARRIVE_EASE = 1.4;
+/** Braking while pushing into a wall (u/s²). */
+const BLOCKED = 12;
 
 /**
- * Who rides (Phase 3C hook): 3B only uses 'mounted'; dismounting, walking on foot, mounting and
- * the cursed-ground sinking come with Phase 3C.
+ * Who rides (Phase 3C hook): only 'mounted' is used so far; dismounting, walking on foot,
+ * mounting and the cursed-ground sinking come with Phase 3C.
  */
 export type RiderState = 'mounted' | 'dismounting' | 'onFoot' | 'mounting' | 'cursed';
 
@@ -39,10 +44,27 @@ export interface HorseController {
 	/** World direction from the keys (length ≤ 1; 0,0 = none) and the gallop modifier. */
 	setKeys(x: number, z: number, gallop: boolean): void;
 	setTarget(x: number, z: number): void;
+	/** Drops keys and target: the horse eases to a stop (Phase 3C: dismount, whistle). */
+	halt(): void;
 	update(dt: number, reduced: boolean): void;
 }
 
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+const lerp = (a: number, b: number, t: number) => a + (b - a) * Math.min(1, Math.max(0, t));
+
+/** Turn radius at a ground speed: walk → trot → gallop, linear between the cruise speeds. */
+function turnRadius(speed: number) {
+	if (speed <= SPEED.walk) return RADII.walk;
+	if (speed <= SPEED.trot)
+		return lerp(RADII.walk, RADII.trot, (speed - SPEED.walk) / (SPEED.trot - SPEED.walk));
+	return lerp(RADII.trot, RADII.gallop, (speed - SPEED.trot) / (SPEED.gallop - SPEED.trot));
+}
+
+/** Yaw rate cap (rad/s): pivots from a standstill, then speed / radius. */
+function yawCap(speed: number) {
+	const pivot = MOTION.pivot * Math.max(0, 1 - speed / SPEED.walk);
+	return Math.min(MOTION.maxYawRate, Math.max(pivot, speed / turnRadius(speed)));
+}
 
 function gradient(x: number, z: number): [number, number] {
 	const e = 0.2;
@@ -81,7 +103,10 @@ export function createHorseController(): HorseController {
 		y: heightAt(HORSE_START.x, HORSE_START.z),
 		z: HORSE_START.z,
 		heading: HORSE_START.heading,
-		speed: 0
+		speed: 0,
+		turn: 0,
+		accel: 0,
+		steer: 0
 	};
 	let keyX = 0;
 	let keyZ = 0;
@@ -117,6 +142,48 @@ export function createHorseController(): HorseController {
 		return moved;
 	}
 
+	/** Goal heading and cruise speed from the keys or the click target (want 0 = no intent). */
+	function intent(dt: number): { goal: number; want: number } {
+		if (keyX !== 0 || keyZ !== 0)
+			return { goal: Math.atan2(keyX, keyZ), want: gallop ? SPEED.gallop : SPEED.trot };
+		if (!target) return { goal: pose.heading, want: 0 };
+		const dx = target.x - pose.x;
+		const dz = target.z - pose.z;
+		const dist = Math.hypot(dx, dz);
+		if (dist < ARRIVE) {
+			target = null;
+			return { goal: pose.heading, want: 0 };
+		}
+		let goal = Math.atan2(dx, dz);
+		// Look ahead: a blocked probe bends the heading to the clearer side.
+		const probe = Math.min(1.6, dist);
+		const ahead = (a: number) =>
+			walkable(pose.x + Math.sin(a) * probe, pose.z + Math.cos(a) * probe);
+		if (ahead(goal) > -RADIUS) {
+			for (const turn of [0.5, 1.0, 1.5]) {
+				const l = ahead(goal + turn);
+				const r = ahead(goal - turn);
+				if (Math.min(l, r) < -RADIUS) {
+					goal += l < r ? turn : -turn;
+					break;
+				}
+			}
+		}
+		let want: number = gallop ? SPEED.gallop : dist < WALK_NEAR ? SPEED.walk : SPEED.trot;
+		// Ease into the stop instead of braking past the mark.
+		want = Math.min(want, Math.max(SPEED.walk * 0.5, dist * ARRIVE_EASE));
+		// Give up when no progress is made for 1.5 s (target behind a wall); turning on the
+		// spot toward it is not a stall.
+		if (dist < best - 0.1) {
+			best = dist;
+			stall = 0;
+		} else if (Math.abs(wrap(goal - pose.heading)) < 0.8 && (stall += dt) > 1.5) {
+			target = null;
+			return { goal: pose.heading, want: 0 };
+		}
+		return { goal, want };
+	}
+
 	return {
 		pose,
 		get wading() {
@@ -137,63 +204,53 @@ export function createHorseController(): HorseController {
 			best = Infinity;
 			stall = 0;
 		},
+		halt() {
+			keyX = 0;
+			keyZ = 0;
+			target = null;
+		},
 		update(dt, reduced) {
 			dt = Math.min(dt, 0.05);
-			let want = 0;
-			let goal = pose.heading;
-			if (keyX !== 0 || keyZ !== 0) {
-				goal = Math.atan2(keyX, keyZ);
-				want = gallop ? GALLOP : TROT;
-			} else if (target) {
-				const dx = target.x - pose.x;
-				const dz = target.z - pose.z;
-				const dist = Math.hypot(dx, dz);
-				if (dist < ARRIVE) {
-					target = null;
-				} else {
-					goal = Math.atan2(dx, dz);
-					// Look ahead: a blocked probe bends the heading to the clearer side.
-					const probe = Math.min(1.6, dist);
-					const ahead = (a: number) =>
-						walkable(pose.x + Math.sin(a) * probe, pose.z + Math.cos(a) * probe);
-					if (ahead(goal) > -RADIUS) {
-						for (const turn of [0.5, 1.0, 1.5]) {
-							const l = ahead(goal + turn);
-							const r = ahead(goal - turn);
-							if (Math.min(l, r) < -RADIUS) {
-								goal += l < r ? turn : -turn;
-								break;
-							}
-						}
-					}
-					want = gallop ? GALLOP : dist < 2.2 ? WALK : TROT;
-					// Give up when no progress is made for 1.5 s (target behind a wall).
-					if (dist < best - 0.1) {
-						best = dist;
-						stall = 0;
-					} else if ((stall += dt) > 1.5) {
-						target = null;
-						want = 0;
-					}
-				}
-			}
+			const wish = intent(dt);
+			let want = wish.want;
+			const steer = want > 0 ? wrap(wish.goal - pose.heading) : 0;
 			const water = waterAt(pose.x, pose.z);
-			if (water < -0.15) want *= WADE;
-			const diff = wrap(goal - pose.heading);
+			if (water < -0.15) want *= MOTION.wade;
 			if (want > 0) {
-				const rate = pose.speed > TROT + 0.5 ? TURN_GALLOP : TURN;
-				pose.heading = wrap(pose.heading + Math.sign(diff) * Math.min(Math.abs(diff), rate * dt));
-				// Sharp turns slow the horse down instead of skidding sideways.
-				want *= Math.max(0.2, Math.cos(Math.min(Math.abs(diff), Math.PI / 2)));
+				// A goal far off the nose slows the horse: tighter radius, no skid.
+				want *= Math.max(MOTION.turnSlow, Math.cos(Math.min(Math.abs(steer), Math.PI / 2)));
 				want *= softBlock(pose.x, pose.z, pose.heading);
 			}
-			const rate = want > pose.speed ? ACCEL : DECEL;
-			pose.speed += Math.sign(want - pose.speed) * Math.min(Math.abs(want - pose.speed), rate * dt);
-			if (pose.speed > 0.01) {
+			// Yaw: a spring toward steer × gain, capped by the speed's turn radius.
+			const cap = yawCap(pose.speed);
+			const rate = Math.max(-cap, Math.min(cap, steer * MOTION.steerGain));
+			pose.turn = reduced
+				? rate
+				: pose.turn +
+					(rate - pose.turn) * (1 - Math.exp(-dt / (MOTION.yawSmooth * (wish.want > 0 ? 1 : 0.5))));
+			pose.turn = Math.max(-cap, Math.min(cap, pose.turn));
+			pose.heading = wrap(pose.heading + pose.turn * dt);
+			pose.steer = steer;
+			// Speed: critically damped spring (S-curve start and stop).
+			const w = want > pose.speed ? MOTION.spring.start : MOTION.spring.stop;
+			pose.accel += (w * w * (want - pose.speed) - 2 * w * pose.accel) * dt;
+			pose.speed += pose.accel * dt;
+			if (pose.speed <= 0.01 && want === 0) {
+				pose.speed = 0;
+				pose.accel = 0;
+			} else if (pose.speed < 0) {
+				pose.speed = 0;
+				pose.accel = Math.max(0, pose.accel);
+			}
+			if (pose.speed > 0) {
+				// Always along the nose: velocity = speed × heading.
 				const d = pose.speed * dt;
 				const moved = step(Math.sin(pose.heading) * d, Math.cos(pose.heading) * d);
-				if (moved < d * 0.3) pose.speed = Math.max(0, pose.speed - DECEL * 2 * dt);
-			} else pose.speed = 0;
+				if (moved < d * 0.3) {
+					pose.speed = Math.max(0, pose.speed - BLOCKED * dt);
+					pose.accel = Math.min(0, pose.accel);
+				}
+			}
 			const ground = heightAt(pose.x, pose.z);
 			pose.y = reduced ? ground : pose.y + (ground - pose.y) * (1 - Math.exp(-dt * 14));
 			wading = water < 0 ? { x: pose.x, z: pose.z, speed: pose.speed } : null;

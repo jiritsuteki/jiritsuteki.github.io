@@ -14,6 +14,7 @@ import {
 import { displayColor } from '../../color';
 import { merge, paint, REFLECT_LAYER, valleyMaterial, type ValleyUniforms } from '../materials';
 import { FIGURE_FRAGMENT_BODY } from './figure';
+import { MOTION } from './gait';
 
 /**
  * The rider: a small procedural figure in a dark hooded cloak (no face, no detail to read),
@@ -75,8 +76,11 @@ export interface Rider {
 	attach(horseRoot: Object3D, model: Object3D): void;
 	/** Takes the rider off the horse (Phase 3C walks the figure on foot from here). */
 	detach(): void;
-	/** Follows the saddle while mounted; `speed01` = ground speed / gallop speed. */
-	update(speed01: number): void;
+	/**
+	 * Follows the saddle while mounted; `speed01` = ground speed / gallop speed, `brake01` = how
+	 * hard the horse is braking (0 … 1: the rider sits back).
+	 */
+	update(speed01: number, brake01?: number): void;
 	dispose(): void;
 }
 
@@ -156,13 +160,13 @@ export function createRider(uniforms: ValleyUniforms, reveal: { value: number })
 			root.removeFromParent();
 			root.rotation.x = 0;
 		},
-		update(speed01) {
+		update(speed01, brake01 = 0) {
 			speed.value = speed01;
 			if (!horse || !saddle) return;
 			// The horse root's world matrix is current (the horse updates it before this call).
 			horse.worldToLocal(saddle.getWorldPosition(seat));
 			root.position.set(seat.x, seat.y + SEAT_UP, seat.z);
-			root.rotation.x = 0.28 * speed01;
+			root.rotation.x = MOTION.rider.forward * speed01 - MOTION.rider.back * brake01;
 		},
 		dispose() {
 			geometry.dispose();

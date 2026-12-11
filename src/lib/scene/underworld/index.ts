@@ -213,6 +213,8 @@ export interface UnderworldProbe {
 	input?: boolean;
 	x?: number;
 	z?: number;
+	/** Hoof landings counted since the horse appeared (footfall hook). */
+	steps?: number;
 }
 
 export function createUnderworldLayer(): SceneLayer & { readonly gateProximity: number } {
@@ -372,6 +374,12 @@ export function createUnderworldLayer(): SceneLayer & { readonly gateProximity: 
 					return;
 				}
 				horse = loaded;
+				const probe = (window as Window & { __underworldProbe?: UnderworldProbe })
+					.__underworldProbe;
+				if (probe) {
+					probe.steps = 0;
+					loaded.onFootfall(() => (probe.steps = (probe.steps ?? 0) + 1));
+				}
 				rider = createHorseController();
 				valley.scene.add(loaded.root);
 				host?.wake();
