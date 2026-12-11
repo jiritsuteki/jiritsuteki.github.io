@@ -23,3 +23,7 @@ Thumbs.db
 # Vite
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
+
+# Local only: dev preview config and Faz 1 review screenshots
+/.claude/
+/docs/preview/faz1/
