@@ -207,6 +207,14 @@ async function createValley(lowTier: boolean, atlas: Texture | null): Promise<Va
 	};
 }
 
+/** Filled each frame only when a test installs `window.__underworldProbe` (no other use). */
+export interface UnderworldProbe {
+	ready?: boolean;
+	input?: boolean;
+	x?: number;
+	z?: number;
+}
+
 export function createUnderworldLayer(): SceneLayer & { readonly gateProximity: number } {
 	const mode = asciiMode();
 	const camera = new PerspectiveCamera(LANDSCAPE.fov, 1, 0.1, 120);
@@ -408,6 +416,10 @@ export function createUnderworldLayer(): SceneLayer & { readonly gateProximity: 
 			try {
 				if (pass) await pass.compile(renderer, valley.scene, camera);
 				else await renderer.compileAsync(valley.scene, camera);
+				// three.js deletes a program's shader objects only on its first use; a precompiled
+				// program never drawn (far props) would keep both until the context dies. Take that
+				// first use now (uniform/attribute lookup, no draw).
+				for (const program of renderer.info.programs ?? []) program.getUniforms();
 			} catch {
 				// Not fatal: programs then compile on the first frame as before.
 			}
@@ -460,6 +472,14 @@ export function createUnderworldLayer(): SceneLayer & { readonly gateProximity: 
 			}
 			pass?.setTime(time);
 			placeCamera();
+			// Opt-in test probe (tests/horse-after-dive.spec.ts): only written when a test put it there.
+			const probe = (window as Window & { __underworldProbe?: UnderworldProbe }).__underworldProbe;
+			if (probe) {
+				probe.ready = horseReady();
+				probe.input = inputEnabled;
+				probe.x = rider ? rider.pose.x : NaN;
+				probe.z = rider ? rider.pose.z : NaN;
+			}
 		},
 		render(renderer: WebGLRenderer) {
 			if (!valley) return;

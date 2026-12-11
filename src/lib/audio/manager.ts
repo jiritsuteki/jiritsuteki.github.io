@@ -297,7 +297,9 @@ function beginMusicFade(element: HTMLAudioElement, generation: number) {
 			fadeFrame = 0;
 			return;
 		}
-		const progress = Math.min(1, (time - startedAt) / MUSIC_FADE_MS);
+		// The rAF timestamp is the frame's start and can precede `startedAt`: a negative volume
+		// throws (IndexSizeError) and would stop the fade at silence.
+		const progress = Math.min(1, Math.max(0, (time - startedAt) / MUSIC_FADE_MS));
 		element.volume = musicVolume() * progress;
 		if (progress < 1) fadeFrame = requestAnimationFrame(step);
 		else fadeFrame = 0;

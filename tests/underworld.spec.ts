@@ -23,11 +23,17 @@ async function landed(page: Page) {
 	await page.waitForTimeout(COOLDOWN);
 }
 
-/** Opens Home with the Underworld chunk already fetched, so timings measure the transition. */
+/**
+ * Opens Home with the Underworld layer already built, so timings measure the transition.
+ * The chunk alone is not enough: init (valley, nav grid, shader precompile) runs after it and
+ * can outlast holdMax under SwiftShader. Init's last step requests the horse model.
+ */
 async function openWarm(page: Page) {
-	const chunk = page.waitForResponse((response) => /underworld/i.test(response.url()));
+	const built = page.waitForResponse((response) => /\/models\/horse\.glb/.test(response.url()), {
+		timeout: 30_000
+	});
 	await openHome(page);
-	await chunk;
+	await built;
 	await page.waitForTimeout(500);
 }
 

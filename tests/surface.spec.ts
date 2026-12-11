@@ -208,21 +208,21 @@ test.describe('deliberate pull', () => {
 		expect(await scrollY(page)).toBe(0);
 	});
 
-	test('a short pull shows progress and lets go; a full fresh pull rises', async ({ page }) => {
+	// Phase 3A: the wheel over the world zooms the camera; there is no pull-to-rise any more.
+	// Rising is only the ↑ Surface button and browser Back.
+	test('the wheel over the world zooms and never pulls or rises; ↑ Surface rises', async ({
+		page
+	}) => {
 		const ring = returnButton(page);
 		await page.waitForTimeout(400);
-		await page.mouse.wheel(0, -60);
-		await page.mouse.wheel(0, -60);
-		const partial = Number(await ring.getAttribute('data-pull'));
-		expect(partial).toBeGreaterThan(0);
-		expect(partial).toBeLessThan(1);
-		await expect(ring).toHaveAttribute('data-pull', '0.00');
+		for (let i = 0; i < 6; i++) await page.mouse.wheel(0, -120);
+		for (let i = 0; i < 3; i++) await page.mouse.wheel(0, 120);
 		await page.waitForTimeout(400);
+		await expect(ring).toHaveAttribute('data-pull', '0.00');
+		expect(await scrollY(page)).toBe(0);
 		await expectUnderworld(page);
 
-		await page.mouse.wheel(0, -100);
-		await page.mouse.wheel(0, -100);
-		await page.mouse.wheel(0, -100);
+		await ring.click();
 		await expectSurface(page);
 	});
 

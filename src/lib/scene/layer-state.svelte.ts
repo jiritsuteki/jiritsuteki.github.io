@@ -96,6 +96,12 @@ export class HomeLayerState {
 	/** First Underworld arrival this session: the panel toggle gets one quiet pulse. */
 	attention = $state(false);
 
+	/**
+	 * The post-transition cooldown as reactive state. `idle` feeds `$derived` values on the page
+	 * (world input); reading only `performance.now()` there left them stuck at the value computed
+	 * at the moment of settling, i.e. world input off after every dive (Adım 2).
+	 */
+	#cool = $state(false);
 	#hooks: LayerHooks;
 	#reduced: () => boolean;
 	// Plain bookkeeping, not reactive state.
@@ -119,11 +125,11 @@ export class HomeLayerState {
 
 	/** Idle: settled and past the post-transition cooldown (trackpad momentum guard). */
 	get idle() {
-		return this.settled && performance.now() >= this.#coolUntil;
+		return this.settled && !this.#cool;
 	}
 
 	get cooling() {
-		return this.settled && performance.now() < this.#coolUntil;
+		return this.settled && this.#cool;
 	}
 
 	/** The panel is on screen: settled Underworld and the visitor wants it open. */
@@ -258,10 +264,19 @@ export class HomeLayerState {
 	#settle(layer: LayerId) {
 		this.layer = layer;
 		this.#coolUntil = performance.now() + TIMING.cooldown;
+		this.#cool = true;
+		this.#later(() => this.#endCooldown(), TIMING.cooldown);
 		this.#later(() => this.reconcile(), TIMING.cooldown + 5);
 		if (layer === 'underworld') this.#arrive();
 		else this.attention = false;
 		this.#hooks.settled?.(layer);
+	}
+
+	/** Ends the cooldown once the latest settle's window has passed (a newer settle extends it). */
+	#endCooldown() {
+		const left = this.#coolUntil - performance.now();
+		if (left > 0) this.#later(() => this.#endCooldown(), left);
+		else this.#cool = false;
 	}
 
 	/** Shows the scene again only once the target layer is actually drawn. */

@@ -3,7 +3,13 @@ import { diveAndOpenPanel } from './helpers';
 
 declare global {
 	interface Window {
-		__loaderEvents: { started: number | null; ended: number | null; elapsed: number | null };
+		__loaderEvents: {
+			started: number | null;
+			ended: number | null;
+			elapsed: number | null;
+			animation: { duration: string; iterations: string } | null;
+			states: string[];
+		};
 	}
 }
 
@@ -27,7 +33,28 @@ test('the real one-cycle 1.8s loader finishes automatically while treasure is st
 	page
 }) => {
 	await page.addInitScript(() => {
-		window.__loaderEvents = { started: null, ended: null, elapsed: null };
+		window.__loaderEvents = {
+			started: null,
+			ended: null,
+			elapsed: null,
+			animation: null,
+			states: []
+		};
+		// The loader animates from the first paint of the server-rendered HTML, while the
+		// component mounts only after hydration (seconds later in dev). Its short-lived states
+		// are recorded as they happen instead of being polled.
+		new MutationObserver(() => {
+			const state = document
+				.querySelector('[data-loader-state]')
+				?.getAttribute('data-loader-state');
+			const states = window.__loaderEvents.states;
+			if (state && states[states.length - 1] !== state) states.push(state);
+		}).observe(document, {
+			subtree: true,
+			childList: true,
+			attributes: true,
+			attributeFilter: ['data-loader-state']
+		});
 		document.addEventListener('animationstart', (event) => {
 			if (
 				event.target instanceof Element &&
@@ -35,6 +62,11 @@ test('the real one-cycle 1.8s loader finishes automatically while treasure is st
 				event.pseudoElement === '::after'
 			) {
 				window.__loaderEvents.started = performance.now();
+				const style = getComputedStyle(event.target, '::after');
+				window.__loaderEvents.animation = {
+					duration: style.animationDuration,
+					iterations: style.animationIterationCount
+				};
 			}
 		});
 		document.addEventListener('animationend', (event) => {
@@ -60,17 +92,15 @@ test('the real one-cycle 1.8s loader finishes automatically while treasure is st
 	});
 	try {
 		await page.goto('/', { waitUntil: 'domcontentloaded' });
+		await expect(page.locator('[data-home-ready]')).toHaveAttribute('data-home-ready', 'true');
 		await expect(page.locator('[data-loader-state]')).toHaveAttribute(
 			'data-loader-state',
-			'loading'
+			'complete'
 		);
-		const animation = await page.locator('.loader').evaluate((element) => {
-			const style = getComputedStyle(element, '::after');
-			return { duration: style.animationDuration, iterations: style.animationIterationCount };
-		});
-		expect(animation).toEqual({ duration: '1.8s', iterations: '1' });
-		await expect(page.locator('[data-home-ready]')).toHaveAttribute('data-home-ready', 'true');
 		const events = await page.evaluate(() => window.__loaderEvents);
+		expect(events.animation).toEqual({ duration: '1.8s', iterations: '1' });
+		// The intro ran the loader (not the skip path straight to complete).
+		expect(events.states.slice(-3)).toEqual(['loading', 'revealing', 'complete']);
 		expect(events.started).not.toBeNull();
 		expect(events.ended).not.toBeNull();
 		expect(events.elapsed).toBeCloseTo(1.8, 2);
@@ -134,54 +164,57 @@ test('hover and keyboard focus animate only the supplied icon paths without movi
 	}
 });
 
-test('an additional experience from the data module still precedes the independent LinkedIn region', async ({
-	page
-}) => {
-	let injected = false;
-	await page.route('**/src/lib/experiences.ts*', async (route) => {
-		const response = await route.fetch();
-		const source = await response.text();
-		const fixture = {
-			id: 'test-second-experience',
-			company: 'Synthetic second experience',
-			role: 'Testing only',
-			duration: 'Test fixture',
-			description: 'A browser-test fixture, never published portfolio content.'
-		};
-		injected = true;
-		await route.fulfill({
-			response,
-			body: `${source}\nexperiences.push(${JSON.stringify(fixture)});\n`
+// Replaces a dev source module with page.route: runs against the dev server (playwright.config.ts).
+test(
+	'an additional experience from the data module still precedes the independent LinkedIn region',
+	{ tag: '@dev-source' },
+	async ({ page }) => {
+		let injected = false;
+		await page.route('**/src/lib/experiences.ts*', async (route) => {
+			const response = await route.fetch();
+			const source = await response.text();
+			const fixture = {
+				id: 'test-second-experience',
+				company: 'Synthetic second experience',
+				role: 'Testing only',
+				duration: 'Test fixture',
+				description: 'A browser-test fixture, never published portfolio content.'
+			};
+			injected = true;
+			await route.fulfill({
+				response,
+				body: `${source}\nexperiences.push(${JSON.stringify(fixture)});\n`
+			});
 		});
-	});
-	await readyHome(page);
-	expect(injected).toBe(true);
-	const entries = page.locator('[data-experience-list] > li');
-	await expect(entries).toHaveCount(2);
-	await expect(entries.nth(1)).toContainText('Synthetic second experience');
-	const linkedIn = page.locator('[data-linkedin-region]');
-	await linkedIn.scrollIntoViewIfNeeded();
-	const ordering = await linkedIn.evaluate((element) => {
-		const last = document.querySelector('[data-experience-list] > li:last-child')!;
-		const footer = document.querySelector('footer')!;
-		return {
-			afterLastEntry: Boolean(
-				last.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING
-			),
-			outsideList: element.closest('[data-experience-list], li') === null,
-			belowLastEntry: element.getBoundingClientRect().top >= last.getBoundingClientRect().bottom,
-			beforeFooter: Boolean(
-				element.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING
-			)
-		};
-	});
-	expect(ordering).toEqual({
-		afterLastEntry: true,
-		outsideList: true,
-		belowLastEntry: true,
-		beforeFooter: true
-	});
-});
+		await readyHome(page);
+		expect(injected).toBe(true);
+		const entries = page.locator('[data-experience-list] > li');
+		await expect(entries).toHaveCount(2);
+		await expect(entries.nth(1)).toContainText('Synthetic second experience');
+		const linkedIn = page.locator('[data-linkedin-region]');
+		await linkedIn.scrollIntoViewIfNeeded();
+		const ordering = await linkedIn.evaluate((element) => {
+			const last = document.querySelector('[data-experience-list] > li:last-child')!;
+			const footer = document.querySelector('footer')!;
+			return {
+				afterLastEntry: Boolean(
+					last.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING
+				),
+				outsideList: element.closest('[data-experience-list], li') === null,
+				belowLastEntry: element.getBoundingClientRect().top >= last.getBoundingClientRect().bottom,
+				beforeFooter: Boolean(
+					element.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING
+				)
+			};
+		});
+		expect(ordering).toEqual({
+			afterLastEntry: true,
+			outsideList: true,
+			belowLastEntry: true,
+			beforeFooter: true
+		});
+	}
+);
 
 test('the compact volume control expands left on hover and focus, supports arrows and elastic dragging', async ({
 	page

@@ -332,73 +332,81 @@ test('direct Projects is silent; its Home action plays swoop without a repeat lo
 	await expect(page.locator('.loader-screen')).toHaveCount(0);
 });
 
-test('actual SFX end enforces 500ms silence even during track changes, then fades music safely', async ({
-	page
-}) => {
-	await musicFixture(page);
-	await mockAudio(page);
-	await openHome(page);
-	expect(await page.evaluate(() => window.__audioProbe.musicPlays.length)).toBe(0);
-	await page.evaluate(() => window.__audioProbe.sources[0].end());
-	await page.getByRole('button', { name: 'Choose music' }).click();
-	await page.getByRole('button', { name: 'Test-only audio fixture', exact: true }).click();
-	await expect.poll(() => page.evaluate(() => window.__audioProbe.musicPlays.length)).toBe(1);
-	const gap = await page.evaluate(
-		() => window.__audioProbe.musicPlays[0].at - window.__audioProbe.sources[0].endedAt!
-	);
-	expect(gap).toBeGreaterThanOrEqual(495);
-	expect(await page.evaluate(() => window.__audioProbe.musicPlays[0].activeSfx)).toBe(0);
-	await expect
-		.poll(() => page.evaluate(() => window.__audioProbe.musicElements[0].volume))
-		.toBeCloseTo(0.14, 2);
-	await page.getByRole('button', { name: 'Sound settings' }).hover();
-	await page.getByRole('slider', { name: 'Music volume' }).focus();
-	await page.getByRole('slider', { name: 'Music volume' }).press('End');
-	await expect
-		.poll(() => page.evaluate(() => window.__audioProbe.musicElements[0].volume))
-		.toBeCloseTo(0.4, 3);
-	await page.getByRole('button', { name: 'Choose music' }).click();
-	await openProjects(page);
-	const pausedBeforeBraam = await page.evaluate(() => {
-		const probe = window.__audioProbe;
-		const braam = probe.sources.find((source) => source.kind === 'braam');
-		return Boolean(
-			braam && probe.musicElements[0].paused && probe.musicPauses.some((at) => at < braam.startedAt)
+// Replaces a dev source module with page.route: runs against the dev server (playwright.config.ts).
+test(
+	'actual SFX end enforces 500ms silence even during track changes, then fades music safely',
+	{ tag: '@dev-source' },
+	async ({ page }) => {
+		await musicFixture(page);
+		await mockAudio(page);
+		await openHome(page);
+		expect(await page.evaluate(() => window.__audioProbe.musicPlays.length)).toBe(0);
+		await page.evaluate(() => window.__audioProbe.sources[0].end());
+		await page.getByRole('button', { name: 'Choose music' }).click();
+		await page.getByRole('button', { name: 'Test-only audio fixture', exact: true }).click();
+		await expect.poll(() => page.evaluate(() => window.__audioProbe.musicPlays.length)).toBe(1);
+		const gap = await page.evaluate(
+			() => window.__audioProbe.musicPlays[0].at - window.__audioProbe.sources[0].endedAt!
 		);
-	});
-	expect(pausedBeforeBraam).toBe(true);
-});
+		expect(gap).toBeGreaterThanOrEqual(495);
+		expect(await page.evaluate(() => window.__audioProbe.musicPlays[0].activeSfx)).toBe(0);
+		await expect
+			.poll(() => page.evaluate(() => window.__audioProbe.musicElements[0].volume))
+			.toBeCloseTo(0.14, 2);
+		await page.getByRole('button', { name: 'Sound settings' }).hover();
+		await page.getByRole('slider', { name: 'Music volume' }).focus();
+		await page.getByRole('slider', { name: 'Music volume' }).press('End');
+		await expect
+			.poll(() => page.evaluate(() => window.__audioProbe.musicElements[0].volume))
+			.toBeCloseTo(0.4, 3);
+		await page.getByRole('button', { name: 'Choose music' }).click();
+		await openProjects(page);
+		const pausedBeforeBraam = await page.evaluate(() => {
+			const probe = window.__audioProbe;
+			const braam = probe.sources.find((source) => source.kind === 'braam');
+			return Boolean(
+				braam &&
+				probe.musicElements[0].paused &&
+				probe.musicPauses.some((at) => at < braam.startedAt)
+			);
+		});
+		expect(pausedBeforeBraam).toBe(true);
+	}
+);
 
-test('swoop uses its actual ended event; a new Projects navigation cancels the pending music gap', async ({
-	page
-}) => {
-	await musicFixture(page);
-	await mockAudio(page);
-	await openHome(page);
-	await page.evaluate(() => window.__audioProbe.sources[0].end());
-	await expect.poll(() => page.evaluate(() => window.__audioProbe.musicPlays.length)).toBe(1);
-	await openProjects(page);
-	await page.getByRole('link', { name: 'Home', exact: true }).click();
-	await expect(page.locator('[data-home-ready]')).toHaveAttribute('data-home-ready', 'true');
-	expect(await page.evaluate(() => window.__audioProbe.musicPlays.length)).toBe(1);
-	// End at the actual navigation gesture, before the application's bubbling handler.
-	// Waiting for scroll stability must not accidentally consume the 500ms under test.
-	await expect(page.locator('[data-route-transition]')).toHaveAttribute(
-		'data-route-transition',
-		'false'
-	);
-	await projectsLink(page).evaluate((element) => {
-		element.addEventListener(
-			'click',
-			() => window.__audioProbe.sources.find((source) => source.kind === 'swoop')!.end(),
-			{ capture: true, once: true }
+// Replaces a dev source module with page.route: runs against the dev server (playwright.config.ts).
+test(
+	'swoop uses its actual ended event; a new Projects navigation cancels the pending music gap',
+	{ tag: '@dev-source' },
+	async ({ page }) => {
+		await musicFixture(page);
+		await mockAudio(page);
+		await openHome(page);
+		await page.evaluate(() => window.__audioProbe.sources[0].end());
+		await expect.poll(() => page.evaluate(() => window.__audioProbe.musicPlays.length)).toBe(1);
+		await openProjects(page);
+		await page.getByRole('link', { name: 'Home', exact: true }).click();
+		await expect(page.locator('[data-home-ready]')).toHaveAttribute('data-home-ready', 'true');
+		expect(await page.evaluate(() => window.__audioProbe.musicPlays.length)).toBe(1);
+		// End at the actual navigation gesture, before the application's bubbling handler.
+		// Waiting for scroll stability must not accidentally consume the 500ms under test.
+		await expect(page.locator('[data-route-transition]')).toHaveAttribute(
+			'data-route-transition',
+			'false'
 		);
-	});
-	await openProjects(page);
-	await page.waitForTimeout(650);
-	expect(await page.evaluate(() => window.__audioProbe.musicPlays.length)).toBe(1);
-	expect(await page.evaluate(() => window.__audioProbe.musicElements[0].paused)).toBe(true);
-});
+		await projectsLink(page).evaluate((element) => {
+			element.addEventListener(
+				'click',
+				() => window.__audioProbe.sources.find((source) => source.kind === 'swoop')!.end(),
+				{ capture: true, once: true }
+			);
+		});
+		await openProjects(page);
+		await page.waitForTimeout(650);
+		expect(await page.evaluate(() => window.__audioProbe.musicPlays.length)).toBe(1);
+		expect(await page.evaluate(() => window.__audioProbe.musicElements[0].paused)).toBe(true);
+	}
+);
 
 test('global mute survives routes and a real Enable sound gesture unlocks future Braam', async ({
 	page
