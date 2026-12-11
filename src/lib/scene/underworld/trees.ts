@@ -109,21 +109,35 @@ export function treeGeometry(
 	const colour: number[] = [];
 	const sway: number[] = [];
 	const phase = hash(seed + 99) * 6.28;
+	// Phase 3B: a slight bend in the trunk (grows with height, in radius units) and tiers that
+	// drift sideways (smooth in height, so each tier keeps its shape but sits off-centre).
+	const bendX = (hash(seed + 5) - 0.5) * 0.55;
+	const bendZ = (hash(seed + 6) - 0.5) * 0.55;
+	const drift = spec.variant === 0 ? 0.1 : 0.24;
 	const point = (r: number, s: number) => {
 		const [t, w] = rings[r];
 		const k = s % sides;
-		// Branch tips: alternate long/short spokes on the wide rings of a tier.
+		// Branch tips: alternate long/short spokes on the wide rings of a tier, and now and then a
+		// longer bare one (a broken branch end).
 		const wide = rings[r][1] > (rings[r + 1]?.[1] ?? 0);
+		const broken = hash(seed + r * 31 + k * 7) > (spec.variant === 0 ? 0.95 : 0.9);
 		const jag =
 			spec.variant === 0
-				? 0.85 + 0.3 * hash(seed + r * 13 + k)
+				? (0.85 + 0.3 * hash(seed + r * 13 + k)) * (broken ? 1.3 : 1)
 				: wide
-					? (k % 2 === 0 ? 1.2 : 0.65) * (0.8 + 0.4 * hash(seed + r * 13 + k))
+					? (k % 2 === 0 ? 1.2 : 0.65) * (0.8 + 0.4 * hash(seed + r * 13 + k)) * (broken ? 1.45 : 1)
 					: 0.8 + 0.3 * hash(seed + r * 13 + k);
 		const a = (k / sides) * Math.PI * 2 + r * 0.6 + seed;
 		const radius = w * spec.radius * jag;
 		const y = t * spec.height;
-		return [spec.x + Math.cos(a) * radius + spec.lean * y, base + y, spec.z + Math.sin(a) * radius];
+		const off = drift * w * spec.radius;
+		const ox = Math.sin(t * 11 + seed) * off + bendX * t * t * spec.radius;
+		const oz = Math.cos(t * 9 + seed * 1.3) * off + bendZ * t * t * spec.radius;
+		return [
+			spec.x + Math.cos(a) * radius + spec.lean * y + ox,
+			base + y,
+			spec.z + Math.sin(a) * radius + oz
+		];
 	};
 	const c = new Color();
 	for (let r = 0; r < rings.length - 1; r++) {

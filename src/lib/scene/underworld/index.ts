@@ -4,14 +4,16 @@ import {
 	Scene,
 	Vector3,
 	type BufferGeometry,
+	type Texture,
 	type WebGLRenderer
 } from 'three';
 import { createAsciiPass, type AsciiPass } from '../ascii/ascii-pass';
 import { displayColor } from '../color';
 import { VALLEY_FOG } from '../timing';
 import type { PointerState, SceneLayer } from '../types';
-import { createFollowCamera, FOLLOW_DISTANCE } from './follow-camera';
+import { createFollowCamera, FOLLOW_DISTANCE, zoomFraction } from './follow-camera';
 import { createForest, edgeMist } from './forest';
+import { createGate } from './gate';
 import { createGrass } from './grass';
 import { createHorseController, type HorseController } from './horse/controller';
 import { loadHorse, type Horse } from './horse/horse';
@@ -23,6 +25,7 @@ import {
 	LIT_ATTRIBUTES,
 	LIT_FRAGMENT,
 	LIT_VERTEX,
+	lightSlots,
 	merge,
 	REFLECT_LAYER,
 	valleyMaterial,
@@ -30,9 +33,10 @@ import {
 	type ValleyPart,
 	type ValleyUniforms
 } from './materials';
-import { bakeNavGrid, nearestWalkable, raycastGround } from './nav-grid';
+import { bakeNavGrid, clampTarget, nearestWalkable, raycastGround } from './nav-grid';
 import { createRippleUniforms, createRipples, type Ripples } from './ripples';
 import { createLedgeStrands, createRockGeometries } from './rocks';
+import { createSeal, type Seal } from './seal';
 import { createSkyGlow } from './sky';
 import { createSurfaceLink } from './surface-link';
 import { createTargetMarker, type TargetMarker } from './target-marker';
@@ -40,6 +44,7 @@ import { createTerrainTiles, heightAt, setNavGrid } from './terrain';
 import { createTrees } from './trees';
 import { createWater } from './water';
 import { createWorldInput, type WorldInput } from './world-input';
+import { GATE, SOFT_BLOCKS } from './world-map';
 
 /**
  * Underworld layer: the procedural waterfall valley drawn through the ASCII pass.
@@ -53,9 +58,12 @@ import { createWorldInput, type WorldInput } from './world-input';
  * the landing the horse materialises and keys / taps move it, the follow camera taking over
  * from the landing diorama on the first input. The wheel zooms (snap-input → `zoom`).
  *
+ * Phase 3B: a soft focus fog around the horse (`uFogFocus`), the project village, the Sealed
+ * Gate with its glyph seal (`gateProximity` 0..1 brightens and speeds it), guiding wisps.
+ *
  * Per frame (resting, desktop, Phase 2.5 figures; Phase 3A adds the forest chunks, terrain
- * tiles, site meshes and the horse): ~7 draws of the REFLECT_LAYER meshes into the
- * half-size reflection RT, ~11 scene draws into sceneRT (terrain, rocks+huts, warm lights, trees,
+ * tiles, site meshes and the horse; 3B the village, the gate and the seal and merges the
+ * waystones into one site): ~7 draws of the REFLECT_LAYER meshes into the half-size reflection RT, ~11 scene draws into sceneRT (terrain, rocks+huts, warm lights, trees,
  * sky glow, fall curtains, fall particles, water surface, mist+halos, instanced grass, grass
  * sparkles), then the cell and pixel triangles. Low tier: no reflection pass.
  */
@@ -91,6 +99,9 @@ interface Valley {
 	uniforms: ValleyUniforms;
 	ripples: Ripples;
 	marker: TargetMarker;
+	seal: Seal;
+	/** Keeps the nearest lanterns / windows in the shader slots (focus xz). */
+	lights(x: number, z: number): void;
 	/** Per-frame hooks of the parts (planar reflection), before the scene goes to sceneRT. */
 	beforeRender(renderer: WebGLRenderer, camera: PerspectiveCamera): void;
 	dispose(): void;
@@ -99,7 +110,7 @@ interface Valley {
 /** Lets the browser paint between the heavy build steps (no long task during the preload). */
 const breathe = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
-async function createValley(lowTier: boolean): Promise<Valley> {
+async function createValley(lowTier: boolean, atlas: Texture | null): Promise<Valley> {
 	const scene = new Scene();
 	scene.background = displayColor(VALLEY_FOG);
 	// Baked in slices first: heightAt / walkable read it from here on.
@@ -107,6 +118,7 @@ async function createValley(lowTier: boolean): Promise<Valley> {
 	setNavGrid(grid);
 	const structures = createStructures();
 	const uniforms = createValleyUniforms(structures.lanterns, structures.windows);
+	const lights = lightSlots(uniforms, structures.lanterns, structures.windows);
 	const lit = valleyMaterial(uniforms, { vertexShader: LIT_VERTEX, fragmentShader: LIT_FRAGMENT });
 	const warm = valleyMaterial(uniforms, {
 		vertexShader: LIT_VERTEX,
@@ -130,6 +142,17 @@ async function createValley(lowTier: boolean): Promise<Valley> {
 	}
 	for (const mesh of solid) mesh.layers.enable(REFLECT_LAYER);
 	await breathe();
+	// The Sealed Gate (one lit draw) and its seal (one quad), kept out of the reflection.
+	const gate = createGate();
+	solid.push(...group(gate.lit, lit));
+	const seal = createSeal(uniforms, atlas, {
+		centre: gate.seal.centre,
+		radius: gate.seal.radius,
+		orientation: 'vertical',
+		angle: GATE.angle,
+		rings: lowTier ? 2 : 3
+	});
+	await breathe();
 	const trees = createTrees(uniforms, lowTier, [createLedgeStrands(lowTier)]);
 	const skyGlow = createSkyGlow(uniforms);
 	const forest = createForest(uniforms, lowTier);
@@ -152,7 +175,8 @@ async function createValley(lowTier: boolean): Promise<Valley> {
 		grass,
 		createSurfaceLink(uniforms, lowTier, grid),
 		ripples,
-		marker
+		marker,
+		seal
 	];
 	const drawables = parts.flatMap((part) => part.meshes);
 	scene.add(...drawables);
@@ -162,6 +186,8 @@ async function createValley(lowTier: boolean): Promise<Valley> {
 		uniforms,
 		ripples,
 		marker,
+		seal,
+		lights,
 		beforeRender(renderer, camera) {
 			for (const part of parts) part.beforeRender?.(renderer, camera);
 		},
@@ -181,7 +207,7 @@ async function createValley(lowTier: boolean): Promise<Valley> {
 	};
 }
 
-export function createUnderworldLayer(): SceneLayer {
+export function createUnderworldLayer(): SceneLayer & { readonly gateProximity: number } {
 	const mode = asciiMode();
 	const camera = new PerspectiveCamera(LANDSCAPE.fov, 1, 0.1, 120);
 	const right = new Vector3();
@@ -207,6 +233,10 @@ export function createUnderworldLayer(): SceneLayer {
 	/** A tap made before the horse was ready: applied when it appears (FAZ3_PLAN §6.3). */
 	let pending: { x: number; z: number } | null = null;
 	let horseRequested = false;
+	/** GLB fetch + parse, started at the idle preload (no GPU work); placed at the landing. */
+	let horseLoad: Promise<Horse> | null = null;
+	/** Set on the first ready frame: keys held while the horse appeared engage the camera then. */
+	let horseArmed = false;
 	let inputEnabled = false;
 	let reduced = false;
 	let disposed = false;
@@ -214,6 +244,8 @@ export function createUnderworldLayer(): SceneLayer {
 	/** Keeps running under reduced motion (ripple and marker ages), unlike `time`. */
 	let clock = 0;
 	let p = 0;
+	/** 0 far from the Sealed Gate … 1 at its stopping line (seal glow; Phase 3C prompt). */
+	let gateProximity = 0;
 
 	/**
 	 * Rest pose for the current aspect (landscape ↔ portrait preset, interpolated) and its
@@ -254,6 +286,13 @@ export function createUnderworldLayer(): SceneLayer {
 			eye.lerp(followEye, b);
 			look.lerp(followLook, b);
 		}
+		if (valley) {
+			// Focus fog and lantern slots follow the look-at point (the horse once followed).
+			valley.uniforms.uFogFocus.value.set(look.x, look.z);
+			// Zoomed out, the fog closes in and the grass fades sooner (no patch edge in view).
+			valley.uniforms.uZoom.value = zoomFraction(follow.distance);
+			valley.lights(look.x, look.z);
+		}
 		eye.addScaledVector(LIFT, k);
 		look.addScaledVector(LIFT, k);
 		camera.position.copy(eye);
@@ -270,7 +309,8 @@ export function createUnderworldLayer(): SceneLayer {
 
 	function sendTo(x: number, z: number) {
 		if (!rider || !valley) return;
-		const spot = nearestWalkable(x, z, rider.pose.x, rider.pose.z, 0.45);
+		const [cx, cz] = clampTarget(x, z);
+		const spot = nearestWalkable(cx, cz, rider.pose.x, rider.pose.z, 0.45);
 		if (!spot) return;
 		rider.setTarget(spot[0], spot[1]);
 		engage();
@@ -301,12 +341,23 @@ export function createUnderworldLayer(): SceneLayer {
 		host?.wake();
 	}
 
+	/** Network + parse only; the materials compile when the horse is first drawn. */
+	function fetchHorse(): Promise<Horse> | null {
+		if (!horseLoad && valley) {
+			horseLoad = loadHorse(valley.uniforms);
+			// Handled where it is used; this only silences an early, not yet awaited rejection.
+			horseLoad.catch(() => {});
+		}
+		return horseLoad;
+	}
+
 	/** The horse arrives once the landing has settled, never during the dive. */
 	function requestHorse() {
 		if (horseRequested || !valley) return;
+		const load = fetchHorse();
+		if (!load) return;
 		horseRequested = true;
-		const uniforms = valley.uniforms;
-		loadHorse(uniforms)
+		load
 			.then((loaded) => {
 				if (disposed || !valley) {
 					loaded.dispose();
@@ -328,6 +379,9 @@ export function createUnderworldLayer(): SceneLayer {
 	}
 
 	return {
+		get gateProximity() {
+			return gateProximity;
+		},
 		async init(renderer: WebGLRenderer) {
 			const lowTier = lowTierFor(window.innerWidth);
 			const ascii = mode === 'off' ? null : await createAsciiPass({ lowTier });
@@ -335,7 +389,7 @@ export function createUnderworldLayer(): SceneLayer {
 				ascii?.dispose();
 				return;
 			}
-			const built = await createValley(lowTier);
+			const built = await createValley(lowTier, ascii?.atlas.texture ?? null);
 			if (disposed) {
 				built.dispose();
 				ascii?.dispose();
@@ -357,6 +411,8 @@ export function createUnderworldLayer(): SceneLayer {
 			} catch {
 				// Not fatal: programs then compile on the first frame as before.
 			}
+			// Still on the Surface (idle preload): fetch the horse now so the landing does not wait.
+			if (!disposed) fetchHorse();
 		},
 		resize(width, height, dpr) {
 			camera.aspect = width / Math.max(1, height);
@@ -378,6 +434,11 @@ export function createUnderworldLayer(): SceneLayer {
 			}
 			if (horse && rider && valley) {
 				if (horse.ready) {
+					if (!horseArmed) {
+						horseArmed = true;
+						// A key held since before the horse appeared sends no new key event.
+						if (keys.x !== 0 || keys.z !== 0) engage();
+					}
 					if (pending) {
 						sendTo(pending.x, pending.z);
 						pending = null;
@@ -390,6 +451,13 @@ export function createUnderworldLayer(): SceneLayer {
 			}
 			follow.update(dt, rider ? rider.pose : null, reduced);
 			valley?.marker.update(dt, reduced);
+			if (valley) {
+				const gate = SOFT_BLOCKS[0];
+				const d = rider ? Math.hypot(rider.pose.x - gate.x, rider.pose.z - gate.z) : Infinity;
+				const t = Math.min(1, Math.max(0, (d - gate.stop) / (10 - gate.stop)));
+				gateProximity = 1 - t * t * (3 - 2 * t);
+				valley.seal.update(dt, gateProximity, reduced);
+			}
 			pass?.setTime(time);
 			placeCamera();
 		},
@@ -450,6 +518,12 @@ export function createUnderworldLayer(): SceneLayer {
 			canvas?.removeEventListener('webglcontextrestored', onRestored);
 			canvas = null;
 			horse?.dispose();
+			// Fetched at the preload but never placed: its own .then() above never ran.
+			if (!horseRequested)
+				horseLoad?.then(
+					(h) => h.dispose(),
+					() => {}
+				);
 			horse = null;
 			rider = null;
 			valley?.dispose();

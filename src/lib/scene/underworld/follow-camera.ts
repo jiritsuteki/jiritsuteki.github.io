@@ -13,6 +13,9 @@ const PITCH = (38 * Math.PI) / 180;
 export const FOLLOW_DISTANCE = 13;
 const MIN = 9;
 const MAX = 20;
+/** 0 at the closest zoom … 1 at the farthest (read by the fog and the grass, never written). */
+export const zoomFraction = (distance: number) =>
+	Math.min(1, Math.max(0, (distance - MIN) / (MAX - MIN)));
 const BLEND_SECONDS = 0.8;
 /** Focus height above the hooves. */
 const FOCUS_UP = 0.6;

@@ -213,8 +213,11 @@ export function createTerrainTiles(g: NavGrid, lowTier: boolean): BufferGeometry
 	const cols = Math.floor((g.cols - 1) / stride) + 1;
 	const rows = Math.floor((g.rows - 1) / stride) + 1;
 	const tile = lowTier ? 36 : 56;
-	const ground = displayColor('#0a1a0f');
-	const moss = displayColor('#163a1c');
+	// Bare ground (Phase 3B, darkened in the fix): blue-black night soil leaning toward the fog
+	// (#0b1118) at about the grass roots' luma, so the grass's darkening rim melts into it; mossy
+	// patches stay faint.
+	const ground = displayColor('#060c0d');
+	const moss = displayColor('#0a1712');
 	const wet = displayColor('#05080c');
 	const slate = displayColor('#1a2028');
 	const dirt = displayColor('#3c3b33');
@@ -254,7 +257,7 @@ export function createTerrainTiles(g: NavGrid, lowTier: boolean): BufferGeometry
 					rim[v] = 0.06 + 0.7 * steep + 0.4 * wetness + 0.25 * trodden;
 					const c = ground
 						.clone()
-						.lerp(moss, smooth01(vnoise(x * 0.45, z * 0.45) * 1.6 - 0.4) * 0.8);
+						.lerp(moss, smooth01(vnoise(x * 0.45, z * 0.45) * 1.6 - 0.4) * 0.6);
 					c.lerp(slate, steep * (0.7 + 0.3 * vnoise(x * 1.3 + 5, z * 1.3)));
 					c.lerp(dirt, trodden * (0.75 + 0.25 * vnoise(x * 2.1, z * 2.1)));
 					c.lerp(wet, wetness * 0.9).toArray(colours, v * 3);

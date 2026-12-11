@@ -3,7 +3,6 @@ import {
 	AnimationMixer,
 	Box3,
 	Group,
-	Vector3,
 	type AnimationAction,
 	type Material,
 	type Object3D,
@@ -150,10 +149,8 @@ export async function loadHorse(uniforms: ValleyUniforms): Promise<Horse> {
 	let eatFor = 0;
 	let nextEat = 10;
 
-	const saddle = model.getObjectByName('Torso2') ?? model;
 	const rider = createRider(uniforms, reveal);
-	const seat = new Vector3();
-	root.add(rider.root);
+	rider.attach(root, model);
 	let revealT = 0;
 
 	return {
@@ -203,8 +200,7 @@ export async function loadHorse(uniforms: ValleyUniforms): Promise<Horse> {
 			gallop?.setEffectiveTimeScale(Math.min(1.3, Math.max(0.75, s / GALLOP_REF)));
 			mixer.update(dt);
 			root.updateMatrixWorld(true);
-			root.worldToLocal(saddle.getWorldPosition(seat));
-			rider.update(seat, Math.min(1, s / 6.8));
+			rider.update(Math.min(1, s / 6.8));
 		},
 		dispose() {
 			mixer.stopAllAction();

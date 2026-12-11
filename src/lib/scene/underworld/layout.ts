@@ -38,7 +38,7 @@ interface Lobe {
 export const WATER_LOBES: readonly Lobe[] = [
 	{ x: -0.6, z: -2.1, rx: 5.0, rz: 1.8 }, // main clearing
 	{ x: -0.7, z: -3.6, rx: 2.8, rz: 1.0 }, // plunge under the fall
-	{ x: -5.3, z: -1.3, rx: 2.3, rz: 1.1 }, // left arm, toward hut-a's rocks
+	{ x: -5.3, z: -1.3, rx: 2.3, rz: 1.1 }, // left arm, toward the left wall's foot rocks
 	{ x: 3.7, z: -1.2, rx: 2.0, rz: 1.1 }, // right arm
 	{ x: 1.3, z: -0.3, rx: 2.1, rz: 0.9 } // front lobe toward the grass
 ];
@@ -88,8 +88,8 @@ const rock = (
 ): RockSpec => ({ x, z, sx, sy, sz, lift, yaw, kind, r });
 
 /**
- * Overlapping clusters, asymmetric on purpose: a heavy left wall with the hut niche and the
- * ledge, a lower stepped right wall with a saddle (sky gap), strays in the water and on the
+ * Overlapping clusters, asymmetric on purpose: a heavy left wall closed down to the water and
+ * the ledge, a lower stepped right wall with a saddle (sky gap), strays in the water and on the
  * grass edge.
  */
 export const ROCKS: readonly RockSpec[] = [
@@ -101,8 +101,10 @@ export const ROCKS: readonly RockSpec[] = [
 	rock(-5.9, -8.4, 2.6, 3.6, 2.0, 3.6, 0.8),
 	rock(-2.9, -7.6, 1.5, 2.8, 1.3, 3.2, 1.6),
 	rock(-8.8, -8.2, 2.8, 3.8, 2.2, 3.2, 2.6),
-	// Hut-a niche: two rocks hugging the hut from the sides and front
+	// Left wall foot: the old dark hut's niche (Phase 2.5) is closed by one boulder between the
+	// two foot rocks, so the shelter on the right is the only building by the fall.
 	rock(-5.6, -3.6, 0.9, 0.8, 0.8, 0.0, 0.6, 'boulder', 0.8),
+	rock(-3.95, -4.45, 1.3, 1.4, 0.95, 0.0, 0.75, 'boulder', 1.0),
 	rock(-2.35, -4.35, 0.8, 1.0, 0.7, 0.0, 1.9, 'boulder', 0.7),
 	// The mossy ledge on the fall's left (Phase 3A: loosened, it only clips the fall's left edge)
 	rock(-4.6, -4.75, 1.9, 0.8, 0.5, 2.5, 0.05, 'ledge', 0),
@@ -152,8 +154,8 @@ export const TREES: readonly TreeSpec[] = [
 ];
 
 /**
- * Houses (Phase 3A) live in `world-map.ts`: the heart's two huts became the lit Slat Graph
- * house on the right slope (was hut-b) and a dark house beside the fall (was hut-a).
+ * Houses (Phase 3A) live in `world-map.ts`: of the heart's two huts only the lit one on the
+ * right slope (was hut-b) remains, as the waterfall shelter; hut-a was removed in Phase 3B.
  */
 
 /** Footprint radius of a house for `walkable`. */

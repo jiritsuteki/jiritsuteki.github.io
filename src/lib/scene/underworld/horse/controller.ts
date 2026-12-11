@@ -1,4 +1,5 @@
 import { heightAt, walkable, waterAt } from '../terrain';
+import { HORSE_START, SOFT_BLOCKS } from '../world-map';
 import type { HorsePose } from './horse';
 
 /**
@@ -7,6 +8,8 @@ import type { HorsePose } from './horse';
  * steering round obstacles with a short look-ahead and giving up when it stops making progress.
  * Collision reads the baked walkable distance: a blocked step slides along the obstacle (its
  * gradient) instead of stopping dead. Wading (inside the creek or pool) slows it to 0.7×.
+ * Phase 3B: soft blocks (`SOFT_BLOCKS`, the Sealed Gate first) ease the speed down while the
+ * horse heads into one and hold it still a little in front: no bounce, no push.
  */
 
 export const WALK = 1.5;
@@ -20,14 +23,19 @@ const DECEL = 7.5;
 const TURN = 4.6;
 const TURN_GALLOP = 2.8;
 const ARRIVE = 0.35;
-const SPAWN = { x: 0.6, z: 1.6, heading: Math.PI } as const;
+
+/**
+ * Who rides (Phase 3C hook): 3B only uses 'mounted'; dismounting, walking on foot, mounting and
+ * the cursed-ground sinking come with Phase 3C.
+ */
+export type RiderState = 'mounted' | 'dismounting' | 'onFoot' | 'mounting' | 'cursed';
 
 export interface HorseController {
 	readonly pose: HorsePose;
 	/** Inside the water this frame (for hoof foam), else null. */
 	readonly wading: { x: number; z: number; speed: number } | null;
 	readonly target: { x: number; z: number } | null;
-	riderState: 'mounted';
+	riderState: RiderState;
 	/** World direction from the keys (length ≤ 1; 0,0 = none) and the gallop modifier. */
 	setKeys(x: number, z: number, gallop: boolean): void;
 	setTarget(x: number, z: number): void;
@@ -46,12 +54,33 @@ function gradient(x: number, z: number): [number, number] {
 
 const clear = (x: number, z: number) => walkable(x, z) < -RADIUS;
 
+/**
+ * Speed factor from the soft blocks: 1 when free, easing to 0 between `radius` and `stop` from
+ * a block's centre, but only for the part of the heading that points into it (turning away is
+ * always free).
+ */
+function softBlock(x: number, z: number, heading: number) {
+	let k = 1;
+	for (const b of SOFT_BLOCKS) {
+		const dx = b.x - x;
+		const dz = b.z - z;
+		const d = Math.hypot(dx, dz);
+		if (d >= b.radius) continue;
+		const toward = d > 1e-3 ? (Math.sin(heading) * dx + Math.cos(heading) * dz) / d : 1;
+		if (toward <= 0) continue;
+		const t = Math.min(1, Math.max(0, (d - b.stop) / (b.radius - b.stop)));
+		const ease = t * t * (3 - 2 * t);
+		k = Math.min(k, 1 - toward * (1 - ease));
+	}
+	return k;
+}
+
 export function createHorseController(): HorseController {
 	const pose: HorsePose = {
-		x: SPAWN.x,
-		y: heightAt(SPAWN.x, SPAWN.z),
-		z: SPAWN.z,
-		heading: SPAWN.heading,
+		x: HORSE_START.x,
+		y: heightAt(HORSE_START.x, HORSE_START.z),
+		z: HORSE_START.z,
+		heading: HORSE_START.heading,
 		speed: 0
 	};
 	let keyX = 0;
@@ -96,7 +125,7 @@ export function createHorseController(): HorseController {
 		get target() {
 			return target;
 		},
-		riderState: 'mounted',
+		riderState: 'mounted' as RiderState,
 		setKeys(x, z, g) {
 			keyX = x;
 			keyZ = z;
@@ -156,6 +185,7 @@ export function createHorseController(): HorseController {
 				pose.heading = wrap(pose.heading + Math.sign(diff) * Math.min(Math.abs(diff), rate * dt));
 				// Sharp turns slow the horse down instead of skidding sideways.
 				want *= Math.max(0.2, Math.cos(Math.min(Math.abs(diff), Math.PI / 2)));
+				want *= softBlock(pose.x, pose.z, pose.heading);
 			}
 			const rate = want > pose.speed ? ACCEL : DECEL;
 			pose.speed += Math.sign(want - pose.speed) * Math.min(Math.abs(want - pose.speed), rate * dt);

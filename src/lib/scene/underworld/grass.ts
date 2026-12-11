@@ -30,7 +30,8 @@ import { smooth01 } from './terrain';
  * visible ground (toroidal: each blade sits at its fixed world lattice point nearest the focus,
  * so nothing slides as the camera moves). Ground height and a grow mask (no grass in water, on
  * paths, under rocks / trunks / houses, on steep wall faces, deep in the forest) come from the
- * nav grid as two small textures. The patch edge and masked spots shrink blades to nothing.
+ * nav grid as two small textures. The patch's soft round edge and masked spots shrink blades to
+ * nothing.
  * Plus sparse blue/white sparkle points (sparkle class), wrapped the same way.
  */
 
@@ -43,11 +44,17 @@ uniform sampler2D uHeightTex;
 uniform sampler2D uGrowTex;
 uniform vec4 uGridBox;
 uniform vec3 uFocus;
-/** World xz of a lattice point (tile-local xz) wrapped to the patch around the focus. */
+/**
+ * World xz of a lattice point (tile-local xz) wrapped to the patch around the focus. The patch
+ * fades radially (Phase 3B): toward 95 % of its inner circle blades shrink to nothing and darken
+ * to the bare ground's tone, so no square corner or straight edge ever shows. The fade starts at
+ * 55 % at the closest zoom and at 28 % at the farthest (uZoom), where the whole patch is in view
+ * and the focus fog closes in over its rim.
+ */
 vec2 wrapped(vec2 local, out float edge) {
 	float T = uFocus.z;
 	vec2 rel = mod(local - uFocus.xy + 0.5 * T, T) - 0.5 * T;
-	edge = 1.0 - smoothstep(0.5 * T - 2.0, 0.5 * T, max(abs(rel.x), abs(rel.y)));
+	edge = 1.0 - smoothstep(mix(0.275, 0.14, uZoom) * T, 0.475 * T, length(rel));
 	return uFocus.xy + rel;
 }
 vec2 gridUv(vec2 xz) {
@@ -62,11 +69,13 @@ attribute vec4 aBlade;
 varying float vT;
 varying float vShade;
 varying float vTone;
+varying float vEdge;
 varying vec3 vWorld;
 varying float vDepth;
 void main() {
 	float edge;
 	vec2 xz = wrapped(aRoot.xz, edge);
+	vEdge = edge;
 	vec2 uv = gridUv(xz);
 	float t = position.y;
 	float h = aBlade.x * texture2D(uGrowTex, uv).r * edge;
@@ -97,6 +106,7 @@ const GRASS_FRAGMENT = /* glsl */ `
 varying float vT;
 varying float vShade;
 varying float vTone;
+varying float vEdge;
 varying vec3 vWorld;
 varying float vDepth;
 const vec3 EM_DARK = ${glslColor(PALETTE.emeraldDark)};
@@ -105,6 +115,8 @@ void main() {
 	vec3 root = EM_DARK * 0.4;
 	vec3 tip = mix(EM_DARK, EM_LIGHT, 0.5 + 0.6 * vTone);
 	vec3 base = mix(root, tip, smoothstep(0.0, 1.0, vT)) * vShade;
+	// Toward the patch rim the shrinking blades also darken to the root (bare ground) tone.
+	base = mix(root, base, vEdge);
 	// Deep blue-green overall; the heart's far half (toward the pool) sinks darker and bluer.
 	float far = 1.0 - smoothstep(0.5, 4.0, vWorld.z);
 	base = mix(base, base * vec3(0.62, 0.78, 1.15), 0.3 + far * 0.5);
@@ -118,23 +130,34 @@ const SPARK_VERTEX = /* glsl */ `
 ${WRAP}
 attribute float aSeed;
 varying float vGlow;
+varying float vEdge;
+varying vec3 vWorld;
+varying float vDepth;
 void main() {
 	float edge;
 	vec2 xz = wrapped(position.xz, edge);
 	vec2 uv = gridUv(xz);
-	float grow = texture2D(uGrowTex, uv).r * edge;
+	float grow = texture2D(uGrowTex, uv).r;
 	vec3 p = vec3(xz.x, texture2D(uHeightTex, uv).r + 0.04 + aSeed * 0.2, xz.y);
 	vGlow = 0.55 + 0.45 * sin(uTime * (1.2 + aSeed * 2.0) + aSeed * 40.0);
-	gl_PointSize = grow > 0.3 ? 2.0 + floor(aSeed * 1.99) : 0.0;
-	gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+	vEdge = edge;
+	vWorld = p;
+	vec4 view = viewMatrix * vec4(p, 1.0);
+	vDepth = -view.z;
+	// Sparks dim out across the patch's fade band instead of stopping at a hard ring.
+	gl_PointSize = grow > 0.3 && edge > 0.05 ? 2.0 + floor(aSeed * 1.99) : 0.0;
+	gl_Position = projectionMatrix * view;
 }
 `;
 
 const SPARK_FRAGMENT = /* glsl */ `
 varying float vGlow;
+varying float vEdge;
+varying vec3 vWorld;
+varying float vDepth;
 void main() {
 	vec3 col = mix(vec3(0.35, 0.6, 1.0), vec3(0.85, 0.93, 1.0), vGlow * vGlow * 0.6);
-	CLASS_OUT(col * (0.5 + 0.5 * vGlow), ${CLASS.sparkle});
+	CLASS_OUT(applyFog(col * (0.5 + 0.5 * vGlow) * vEdge, vWorld, vDepth), ${CLASS.sparkle});
 }
 `;
 

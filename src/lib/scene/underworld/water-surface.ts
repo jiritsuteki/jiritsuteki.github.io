@@ -153,6 +153,7 @@ void main() {
 	col = mix(col, vec3(0.78, 0.88, 0.98), foam);
 
 	// Distance fog only (the valley's low height fog would lift the mirror toward grey).
+	col = mix(col, uFogColor, focusFog(vWorld, 1.0));
 	CLASS_OUT(mix(col, uFogColor, fogAmount(vDepth)), ${CLASS.water});
 }
 `;

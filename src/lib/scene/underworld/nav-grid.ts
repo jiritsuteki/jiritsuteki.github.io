@@ -1,15 +1,16 @@
 import { HUT_RADIUS, ROCKS, TREES } from './layout';
 import { groundHeightFrom, heightAt, walkable, walkableBase, waterSdf } from './terrain';
 import { groveTrees } from './forest';
+import { STOPS, VILLAGE } from './village';
 import {
 	ARCHES,
 	BRIDGE,
 	bridgeLocal,
 	COLUMNS,
-	DIM_HOUSES,
+	GATE,
 	pathSdf,
 	rotate,
-	STOPS,
+	SOFT_BLOCKS,
 	WAYSTONES,
 	WORLD
 } from './world-map';
@@ -55,19 +56,25 @@ export function obstacles(): Obstacle[] {
 		list.push({ kind: 'box', x, z, hx, hz, angle });
 	for (const r of ROCKS) if (r.r > 0) circle(r.x, r.z, r.r);
 	for (const t of TREES) circle(t.x, t.z, t.radius * 0.6);
-	for (const h of DIM_HOUSES) circle(h.x, h.z, HUT_RADIUS);
+	// Village houses (lit or dim); the lit ones add their lantern post below.
+	for (const { plot } of VILLAGE) circle(plot.x, plot.z, HUT_RADIUS);
 	for (const stop of STOPS) {
-		if (stop.kind === 'house') {
+		if (stop.kind === 'shelter') {
 			circle(stop.x, stop.z, HUT_RADIUS);
 			const [vx, vz] = rotate(0, 1.25, stop.angle);
 			box(stop.x + vx, stop.z + vz, 1.1, 0.52, stop.angle);
-			circle(stop.lantern.x, stop.lantern.z, 0.2);
+			if (stop.lantern) circle(stop.lantern.x, stop.lantern.z, 0.2);
+		} else if (stop.kind === 'house') {
+			if (stop.lantern) circle(stop.lantern.x, stop.lantern.z, 0.2);
 		} else if (stop.id === 'about') {
 			circle(stop.x, stop.z, 0.3);
-		} else {
+		} else if (stop.kind === 'sign') {
 			box(stop.x, stop.z, 1.0, 0.22, stop.angle);
 		}
 	}
+	// The Sealed Gate: pillars, mouth and the broken walls on both sides, one solid strip (the
+	// mouth is not walkable; the controller's soft block stops the horse gently before it).
+	box(GATE.x, GATE.z + 0.5, GATE.wall + 0.4, 0.9, 0);
 	for (const a of ARCHES) {
 		for (const side of [-1, 1]) {
 			const [ox, oz] = rotate((side * a.span) / 2, 0, a.angle);
@@ -216,4 +223,22 @@ export function nearestWalkable(
 		if (walkable(px, pz) < -radius) return [px, pz];
 	}
 	return null;
+}
+
+/**
+ * Click targets near a soft block (the Sealed Gate) are pulled back to its stopping line, so a
+ * tap past the gate sends the horse to stand in front of it.
+ */
+export function clampTarget(x: number, z: number): [number, number] {
+	for (const b of SOFT_BLOCKS) {
+		const dx = x - b.x;
+		const dz = z - b.z;
+		const along = dx * b.nx + dz * b.nz;
+		if (along >= b.stop || Math.hypot(dx, dz) > b.radius * 2.5) continue;
+		// Sideways offset (perpendicular to n), kept within the gate's reach.
+		const side = Math.max(-1, Math.min(1, -dx * b.nz + dz * b.nx));
+		const d = b.stop + 0.5;
+		return [b.x + b.nx * d - b.nz * side, b.z + b.nz * d + b.nx * side];
+	}
+	return [x, z];
 }

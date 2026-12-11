@@ -7,8 +7,9 @@ import {
 	Group,
 	Mesh,
 	SphereGeometry,
+	Vector3,
 	type BufferGeometry,
-	type Vector3
+	type Object3D
 } from 'three';
 import { displayColor } from '../../color';
 import { merge, paint, REFLECT_LAYER, valleyMaterial, type ValleyUniforms } from '../materials';
@@ -64,10 +65,18 @@ ${FIGURE_FRAGMENT_BODY}
 }
 `;
 
+/** The horse bone the rider sits on (the one place that binds to it is `attach`). */
+export const SADDLE_BONE = 'Torso2';
+
 export interface Rider {
 	readonly root: Group;
-	/** `seat` in the horse root's local space; `speed01` = ground speed / gallop speed. */
-	update(seat: Vector3, speed01: number): void;
+	readonly mounted: boolean;
+	/** Seats the rider on the horse: parented to `horseRoot`, following `model`'s saddle bone. */
+	attach(horseRoot: Object3D, model: Object3D): void;
+	/** Takes the rider off the horse (Phase 3C walks the figure on foot from here). */
+	detach(): void;
+	/** Follows the saddle while mounted; `speed01` = ground speed / gallop speed. */
+	update(speed01: number): void;
 	dispose(): void;
 }
 
@@ -127,13 +136,33 @@ export function createRider(uniforms: ValleyUniforms, reveal: { value: number })
 	mesh.layers.enable(REFLECT_LAYER);
 	const root = new Group();
 	root.add(mesh);
+	const seat = new Vector3();
+	let horse: Object3D | null = null;
+	let saddle: Object3D | null = null;
 
 	return {
 		root,
-		update(seat, speed01) {
+		get mounted() {
+			return horse !== null;
+		},
+		attach(horseRoot, model) {
+			horse = horseRoot;
+			saddle = model.getObjectByName(SADDLE_BONE) ?? model;
+			horseRoot.add(root);
+		},
+		detach() {
+			horse = null;
+			saddle = null;
+			root.removeFromParent();
+			root.rotation.x = 0;
+		},
+		update(speed01) {
+			speed.value = speed01;
+			if (!horse || !saddle) return;
+			// The horse root's world matrix is current (the horse updates it before this call).
+			horse.worldToLocal(saddle.getWorldPosition(seat));
 			root.position.set(seat.x, seat.y + SEAT_UP, seat.z);
 			root.rotation.x = 0.28 * speed01;
-			speed.value = speed01;
 		},
 		dispose() {
 			geometry.dispose();

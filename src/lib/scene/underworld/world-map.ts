@@ -7,6 +7,10 @@
  * World: y up; the fixed-yaw cameras look toward -z. The waterfall closes the north end; the
  * valley opens south and east of the heart (asymmetric on purpose). Scale: a horse is ~1.25
  * units tall; trotting (~2.9 u/s) from the pool to the far south end takes about half a minute.
+ *
+ * Phase 3B: discovery order shelter → About → Halkbank → village → Sealed Gate over the same
+ * branching, looping paths (no corridor). The village is data driven (`VILLAGE_PLOTS` +
+ * `village.ts`); this file stays free of three.js and of app imports.
  */
 
 export type Point = readonly [x: number, z: number];
@@ -98,6 +102,25 @@ export const PATHS: readonly (readonly Point[])[] = [
 		[8.0, 60.5],
 		[15.5, 59.4],
 		[19.6, 57.4]
+	],
+	// Village lanes off path A (east meadow), in front of each row of houses
+	[
+		[31.05, 37.3],
+		[27.4, 37.5],
+		[23.9, 38.2]
+	],
+	[
+		[30.66, 43.6],
+		[27.6, 43.7],
+		[24.2, 44.5]
+	],
+	// Spur from path B (west of the stepping stones) down to the Sealed Gate
+	[
+		[13.5, 59.7],
+		[14.6, 64.4],
+		[15.0, 69.2],
+		[14.0, 73.4],
+		[13.4, 76.2]
 	]
 ];
 export const PATH_HALF_WIDTH = 0.75;
@@ -121,71 +144,187 @@ export const STONES: readonly { x: number; z: number; r: number }[] = [
 ].map(([x, z], i) => ({ x: x + (i % 2 ? 0.08 : -0.06), z, r: 0.36 + (i % 3) * 0.03 }));
 export const STONE_TOP = 0.09;
 
-export type StopId = 'slat-graph' | 'about' | 'halkbank';
+/** Graph-only links that are not trodden paths (the stepping stones across the creek). */
+export const CROSSINGS: readonly (readonly Point[])[] = [
+	[
+		[19.6, 57.4],
+		[21.6, 56.1],
+		[24.6, 54.2]
+	]
+];
 
 /**
- * Lit stops (Phase 3B/4 data only; no behaviour yet). The safe zone is centred on the lantern and
- * the lantern's light ring radius IS `safeZone.radius` (the shader's falloff reads it), so look
- * and logic share one source.
- * No labels or content live here: Phase 4 binds the ids to data.ts / experiences.ts.
+ * Stop ids: the fixed stops below plus the village houses, whose ids are the project ids from
+ * `data.ts` (see `village.ts`), so the type is string based.
+ */
+export type StopId = string;
+export type StopKind = 'shelter' | 'house' | 'sign' | 'gate';
+export type StopTarget = 'demo' | 'panel:about' | 'panel:experience' | 'none';
+
+/**
+ * A stop (Phase 3B data; Phase 3C/4 add the behaviour). The safe zone is centred on the lantern
+ * and the lantern's light ring radius IS `safeZone.radius` (the shader's falloff reads it), so
+ * look and logic share one source. No labels or content live here: Phase 4 binds the ids.
  */
 export interface StopSpec {
 	id: StopId;
-	kind: 'house' | 'sign';
+	kind: StopKind;
+	/**
+	 * Discovery order (0 = the waterfall shelter … 4 = the Sealed Gate). Not a forced route:
+	 * signs, waystones and the guiding wisps point toward the next stop in this order.
+	 * Village houses get 3 + i / 100.
+	 */
+	order: number;
 	/** Structure position and facing (front = local +z rotated by `angle`). */
 	x: number;
 	z: number;
 	angle: number;
-	/** Door point for houses (where Phase 3B dismounts and walks in). */
+	/** Door point for houses (where Phase 3C dismounts and walks in). */
 	door?: Point;
-	lantern: { x: number; z: number; height: number };
+	/** Lantern (world xz, height above the ground or deck); the gate has none. */
+	lantern?: { x: number; z: number; height: number };
 	safeZone: { center: Point; radius: number };
-	target: 'demo' | 'panel:about' | 'panel:experience';
+	/** Where the Phase 3C `[E]` prompt appears (point + reach). */
+	interact: { point: Point; radius: number };
+	target: StopTarget;
+	/** Village houses: the project id in `data.ts`. */
+	projectId?: string;
 }
 
-export const STOPS: readonly StopSpec[] = [
+/** The Sealed Gate at the south boundary: centre of its mouth, facing north (front −z). */
+export const GATE = { x: 13.4, z: 77.6, angle: Math.PI, opening: 1.5, wall: 5.4 } as const;
+
+/**
+ * Stops that do not depend on the project data. `village.ts` adds one stop per published
+ * project house and exports the merged, ordered `STOPS`.
+ */
+export const FIXED_STOPS: readonly StopSpec[] = [
 	{
-		// The heart's right-slope house (was hut-b), veranda toward the water's right arm.
-		id: 'slat-graph',
-		kind: 'house',
+		// The landing frame's lit building (the Phase 3A Slat Graph house), now a small shelter by
+		// the waterfall: same place, same light. Not enterable yet; Phase 3C wakes up here.
+		id: 'shelter',
+		kind: 'shelter',
+		order: 0,
 		x: 4.9,
 		z: -3.4,
 		angle: -0.45,
 		door: [3.95, -1.45],
-		// On the veranda's front-left corner post; height above the veranda deck.
+		// On the porch's front-left post; height above the porch deck.
 		lantern: { x: 3.25, z: -2.29, height: 0.95 },
 		safeZone: { center: [3.25, -2.29], radius: 3.2 },
-		target: 'demo'
+		interact: { point: [3.9, -1.2], radius: 1.4 },
+		target: 'none'
 	},
 	{
 		// Signpost where path B leaves the pool shore (warm light in the landing frame).
 		id: 'about',
 		kind: 'sign',
+		order: 1,
 		x: -2.0,
 		z: 2.75,
 		angle: 0.35,
 		lantern: { x: -1.59, z: 2.65, height: 1.42 },
 		safeZone: { center: [-1.59, 2.65], radius: 2.4 },
+		interact: { point: [-1.6, 3.65], radius: 1.3 },
 		target: 'panel:about'
 	},
 	{
 		// Notice board at the west end of the bridge.
 		id: 'halkbank',
 		kind: 'sign',
+		order: 2,
 		x: 9.7,
 		z: 23.5,
 		angle: 1.05,
 		lantern: { x: 10.4, z: 22.58, height: 1.45 },
 		safeZone: { center: [10.4, 22.58], radius: 2.4 },
+		interact: { point: [10.6, 24.0], radius: 1.3 },
 		target: 'panel:experience'
+	},
+	{
+		// The Sealed Gate: the end of the short spur down to the south boundary.
+		id: 'sealed-gate',
+		kind: 'gate',
+		order: 4,
+		x: GATE.x,
+		z: GATE.z,
+		angle: GATE.angle,
+		safeZone: { center: [GATE.x, GATE.z - 1.6], radius: 1.6 },
+		interact: { point: [GATE.x, GATE.z - 1.3], radius: 1.2 },
+		target: 'none'
 	}
 ];
 
-/** Dark, closed houses (natural world structures; no label, no content, no light). */
-export const DIM_HOUSES: readonly { id: string; x: number; z: number; angle: number }[] = [
-	{ id: 'hut-a', x: -3.9, z: -4.1, angle: 0.3 },
-	{ id: 'dim-south', x: -5.0, z: 55.0, angle: 3.0 }
+/** Where the horse stands when the valley opens (the landing frame). */
+export const HORSE_START = { x: 0.6, z: 1.6, heading: Math.PI } as const;
+
+/**
+ * Phase 3C wake-up point: in front of the waterfall shelter, inside its safe zone, facing the
+ * horse, which waits at its start point a few steps away.
+ */
+export const SPAWN = {
+	x: 3.85,
+	z: -1.1,
+	heading: -0.88,
+	stop: 'shelter',
+	horse: HORSE_START,
+	safeZone: FIXED_STOPS[0].safeZone
+} as const;
+
+/**
+ * Gentle impassable spots (generic; the gate is the first): inside `radius` the horse slows
+ * while heading toward the centre and stands still `stop` units from it. (nx, nz) points from
+ * the centre into the walkable side; click targets are clamped to `stop` along it.
+ */
+export interface SoftBlock {
+	x: number;
+	z: number;
+	nx: number;
+	nz: number;
+	radius: number;
+	stop: number;
+}
+export const SOFT_BLOCKS: readonly SoftBlock[] = [
+	{ x: GATE.x, z: GATE.z, nx: 0, nz: -1, radius: 3.2, stop: 1.2 }
 ];
+
+/**
+ * Village plots in the east meadow after the bridge (between path A and the creek).
+ * `village.ts` fills them with the projects of `data.ts` in order: a published project gets a
+ * lit house, a coming-soon project or an empty plot a dim one. Door and lantern are local
+ * offsets (front = local +z); the lantern ring radius is the house's safe zone. Out of plots:
+ * add a row here (inside `VILLAGE_GROWTH`).
+ */
+export interface VillagePlot {
+	id: string;
+	x: number;
+	z: number;
+	angle: number;
+	door: Point;
+	lantern: { x: number; z: number; height: number };
+	radius: number;
+}
+const plot = (id: string, x: number, z: number, angle: number): VillagePlot => ({
+	id,
+	x,
+	z,
+	angle,
+	door: [-0.35, 1.5],
+	lantern: { x: 0.98, z: 1.12, height: 1.5 },
+	radius: 3.0
+});
+export const VILLAGE_PLOTS: readonly VillagePlot[] = [
+	plot('plot-1', 28.3, 34.4, 0.1),
+	plot('plot-2', 24.7, 35.0, -0.12),
+	plot('plot-3', 28.4, 40.6, 0.16),
+	plot('plot-4', 25.0, 41.4, -0.05)
+];
+
+/**
+ * Where the village grows next, kept empty (no grove, ruin or column is placed here): new plots
+ * go in this box, south of the second lane.
+ */
+export const VILLAGE_GROWTH = { x0: 22.6, x1: 27.6, z0: 45.8, z1: 51.5 } as const;
 
 /** Broken stone arches (two pillars, one with a partial arch) across or beside paths. */
 export const ARCHES: readonly { x: number; z: number; angle: number; span: number }[] = [
@@ -197,19 +336,21 @@ export const ARCHES: readonly { x: number; z: number; angle: number; span: numbe
 /** Fallen columns lying beside the paths. */
 export const COLUMNS: readonly { x: number; z: number; angle: number; length: number }[] = [
 	{ x: -13.6, z: 44.0, angle: 0.4, length: 2.6 },
-	{ x: 28.4, z: 40.0, angle: 1.2, length: 2.2 },
+	{ x: 20.4, z: 30.0, angle: 0.5, length: 2.2 },
 	{ x: 8.6, z: 15.6, angle: -0.7, length: 2.0 }
 ];
 
 /**
- * Waystones at path forks. Each leans its faint top glyph toward the nearest lit stop (the
- * `toward` id), so the decoration quietly points the way. No writing on them.
+ * Waystones at path forks. Each leans its faint top glyph along the shortest path toward the
+ * next stop in discovery order (`path-graph.ts`); no direction is written by hand.
  */
-export const WAYSTONES: readonly { x: number; z: number; toward: StopId }[] = [
-	{ x: 3.0, z: 11.2, toward: 'halkbank' },
-	{ x: -8.8, z: 23.4, toward: 'about' },
-	{ x: 25.6, z: 55.6, toward: 'halkbank' },
-	{ x: 31.2, z: 29.6, toward: 'halkbank' }
+export const WAYSTONES: readonly { x: number; z: number }[] = [
+	{ x: 3.0, z: 11.2 },
+	{ x: -8.8, z: 23.4 },
+	{ x: 25.6, z: 55.6 },
+	{ x: 31.2, z: 29.6 },
+	{ x: 32.5, z: 39.2 },
+	{ x: 12.4, z: 61.7 }
 ];
 
 /** Small tree groves inside the walkable area (obstacles; placed off paths and water). */
@@ -218,7 +359,7 @@ export const GROVES: readonly { x: number; z: number; r: number; count: number }
 	{ x: -3.5, z: 36.5, r: 4.0, count: 9 },
 	{ x: 9.0, z: 44.0, r: 3.0, count: 6 },
 	{ x: 27.5, z: 16.0, r: 2.4, count: 4 },
-	{ x: 12.5, z: 70.0, r: 3.0, count: 5 }
+	{ x: 7.0, z: 68.5, r: 3.0, count: 5 }
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -309,4 +450,21 @@ export function rotate(lx: number, lz: number, angle: number): [number, number] 
 	const c = Math.cos(angle);
 	const s = Math.sin(angle);
 	return [lx * c + lz * s, -lx * s + lz * c];
+}
+
+/**
+ * Signed distance to the nearest safe zone (< 0 inside one). Pure; pass `STOPS` from
+ * `village.ts` for the full set (the village houses live there).
+ */
+export function safeZoneDistance(
+	x: number,
+	z: number,
+	stops: readonly Pick<StopSpec, 'safeZone'>[] = FIXED_STOPS
+) {
+	let d = Infinity;
+	for (const { safeZone } of stops) {
+		const [cx, cz] = safeZone.center;
+		d = Math.min(d, Math.hypot(x - cx, z - cz) - safeZone.radius);
+	}
+	return d;
 }

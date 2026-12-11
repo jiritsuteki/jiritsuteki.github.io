@@ -11,6 +11,17 @@ if (base && (!base.startsWith('/') || base.endsWith('/'))) {
 
 export default defineConfig({
 	build: { license: { fileName: 'THIRD_PARTY_DEPENDENCIES.md' } },
+	// Dev only. On Windows SvelteKit's scan entries are backslash paths that match nothing, so
+	// Vite meets these three.js subpaths only when the lazy Underworld chunk (horse loader, rocks)
+	// is first requested, re-optimizes `three` and reloads mid-dive. Pre-bundle them up front.
+	optimizeDeps: {
+		include: [
+			'three',
+			'three/examples/jsm/loaders/GLTFLoader.js',
+			'three/examples/jsm/libs/meshopt_decoder.module.js',
+			'three/addons/utils/BufferGeometryUtils.js'
+		]
+	},
 	plugins: [
 		tailwindcss(),
 		sveltekit({

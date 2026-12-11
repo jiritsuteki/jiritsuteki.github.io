@@ -4,6 +4,7 @@ import {
 	Float32BufferAttribute,
 	OneFactor,
 	ShaderMaterial,
+	Vector2,
 	Vector3,
 	Vector4,
 	ZeroFactor,
@@ -29,6 +30,15 @@ import { LANTERN_COLOURS, PALETTE } from './palette';
 
 export const FOG_DENSITY = 0.028;
 
+/**
+ * Soft horizontal fog around the focus (the horse under the follow camera, the landing target
+ * before it): beyond `near` the ground, forest and structures melt toward VALLEY_FOG, reaching
+ * `max` at `far`. Warm light enters it later (lanterns stay faint but findable). Each knob is
+ * [closest zoom, farthest zoom] and follows `uZoom` (fix after Phase 3B): zoomed out, the camera
+ * sees ~22 units ahead of the horse while the grass patch reaches ~9.5, so the fog closes in.
+ */
+export const FOCUS_FOG = { near: [7, 4.5], far: [22, 16], max: [0.8, 0.92] } as const;
+
 /** three.js layer for meshes that appear in the water's planar reflection (also on layer 0). */
 export const REFLECT_LAYER = 1;
 
@@ -43,13 +53,27 @@ export interface ValleyUniforms {
 	uLanternCol: { value: Color[] };
 	/** Hut windows: a small warm spill on the hut fronts and nearby rock. */
 	uWindowPos: { value: Vector3[] };
+	/** Centre (xz) of the focus fog. */
+	uFogFocus: { value: Vector2 };
+	/** Camera zoom, 0 = closest … 1 = farthest (focus fog reach, grass fade band). */
+	uZoom: { value: number };
+}
+
+/** One lantern: xyz position, w = light ring radius (the stop's safe zone), and its colour. */
+export interface LanternLight {
+	pos: Vector4;
+	colour: Color;
 }
 
 const FAR = new Vector3(0, -1000, 0);
 /** Lantern slots in the shaders (unused slots sit far below the world). */
 export const LANTERN_SLOTS = 4;
+const WINDOW_SLOTS = 2;
 
-export function createValleyUniforms(lanterns: Vector4[], windows: Vector3[] = []): ValleyUniforms {
+export function createValleyUniforms(
+	lanterns: LanternLight[],
+	windows: Vector3[] = []
+): ValleyUniforms {
 	return {
 		uFogColor: { value: displayColor(VALLEY_FOG) },
 		uHeightFogColor: { value: displayColor('#1a2735') },
@@ -57,13 +81,44 @@ export function createValleyUniforms(lanterns: Vector4[], windows: Vector3[] = [
 		uTime: { value: 0 },
 		uWind: { value: 1 },
 		uLanternPos: {
-			value: Array.from(
-				{ length: LANTERN_SLOTS },
-				(_, i) => lanterns[i] ?? new Vector4(0, -1000, 0, 1)
+			value: Array.from({ length: LANTERN_SLOTS }, (_, i) =>
+				lanterns[i] ? lanterns[i].pos.clone() : new Vector4(0, -1000, 0, 1)
 			)
 		},
-		uLanternCol: { value: LANTERN_COLOURS.map(displayColor) },
-		uWindowPos: { value: [0, 1].map((i) => windows[i] ?? FAR.clone()) }
+		uLanternCol: {
+			value: Array.from({ length: LANTERN_SLOTS }, (_, i) =>
+				lanterns[i] ? lanterns[i].colour.clone() : displayColor(LANTERN_COLOURS[i])
+			)
+		},
+		uWindowPos: {
+			value: Array.from({ length: WINDOW_SLOTS }, (_, i) => windows[i]?.clone() ?? FAR.clone())
+		},
+		uFogFocus: { value: new Vector2(0, -3) },
+		uZoom: { value: 0 }
+	};
+}
+
+/**
+ * Keeps the nearest lanterns and windows in the shader slots when there are more than fit (the
+ * village grows with the projects): call with the focus each frame; a no-op while all fit.
+ */
+export function lightSlots(uniforms: ValleyUniforms, lanterns: LanternLight[], windows: Vector3[]) {
+	const lit = lanterns.map((_, i) => i);
+	const win = windows.map((_, i) => i);
+	return (x: number, z: number) => {
+		if (lanterns.length > LANTERN_SLOTS) {
+			const d = (i: number) => (lanterns[i].pos.x - x) ** 2 + (lanterns[i].pos.z - z) ** 2;
+			lit.sort((a, b) => d(a) - d(b));
+			for (let i = 0; i < LANTERN_SLOTS; i++) {
+				uniforms.uLanternPos.value[i].copy(lanterns[lit[i]].pos);
+				uniforms.uLanternCol.value[i].copy(lanterns[lit[i]].colour);
+			}
+		}
+		if (windows.length > WINDOW_SLOTS) {
+			const d = (i: number) => (windows[i].x - x) ** 2 + (windows[i].z - z) ** 2;
+			win.sort((a, b) => d(a) - d(b));
+			for (let i = 0; i < WINDOW_SLOTS; i++) uniforms.uWindowPos.value[i].copy(windows[win[i]]);
+		}
 	};
 }
 
@@ -83,7 +138,9 @@ uniform float uTime;
 uniform float uWind;
 uniform vec4 uLanternPos[${LANTERN_SLOTS}];
 uniform vec3 uLanternCol[${LANTERN_SLOTS}];
-uniform vec3 uWindowPos[2];
+uniform vec3 uWindowPos[${WINDOW_SLOTS}];
+uniform vec2 uFogFocus;
+uniform float uZoom;
 // Cold moon high on the left, a little behind the wall: tops and the edges turned toward it
 // catch light, faces toward the camera stay in shadow (dark masses with bright rims).
 const vec3 MOON_DIR = vec3(-0.5, 0.78, -0.2);
@@ -93,6 +150,15 @@ const vec3 SHADOW = vec3(${glslColor(PALETTE.shadow)});
 const vec3 HAZE = vec3(${glslColor('#122033')});
 const vec3 WINDOW_COL = vec3(${glslColor(PALETTE.amberDeep)});
 const vec2 FALL_FOOT = vec2(${f2(FALL.x)}, ${f2(FALL.footZ)});
+
+/** Focus fog amount at a world point; late > 1 pushes it outward (warm light). */
+float focusFog(vec3 world, float late) {
+	float r = length(world.xz - uFogFocus);
+	float fogNear = mix(${f2(FOCUS_FOG.near[0])}, ${f2(FOCUS_FOG.near[1])}, uZoom);
+	float fogFar = mix(${f2(FOCUS_FOG.far[0])}, ${f2(FOCUS_FOG.far[1])}, uZoom);
+	float fogTop = mix(${f2(FOCUS_FOG.max[0])}, ${f2(FOCUS_FOG.max[1])}, uZoom);
+	return smoothstep(fogNear * late, fogFar * late, r) * fogTop;
+}
 
 float fogAmount(float depth) {
 	float d = uFogDensity * depth;
@@ -106,8 +172,9 @@ float fogTransition() {
 
 /**
  * Navy atmosphere: a low mist over the valley floor (taller and denser over the water and the
- * fall's foot), a haze thickening with height on the wall, then exp2 distance fog toward
- * VALLEY_FOG last (so a full fog amount still paints exactly uFogColor at p = 1).
+ * fall's foot), a haze thickening with height on the wall, the focus fog (Phase 3B), then exp2
+ * distance fog toward VALLEY_FOG last (so a full fog amount still paints exactly uFogColor at
+ * p = 1).
  */
 vec3 applyFog(vec3 col, vec3 world, float depth) {
 	float reach = 1.0 - exp(-depth * 0.07);
@@ -116,6 +183,7 @@ vec3 applyFog(vec3 col, vec3 world, float depth) {
 	float low = 1.0 - smoothstep(-0.6, 1.6 + 2.2 * foot, world.y);
 	col = mix(col, uHeightFogColor, low * (0.36 + 0.44 * foot) * reach);
 	col = mix(col, HAZE, smoothstep(3.0, 16.0, world.y) * 0.45 * reach);
+	col = mix(col, uFogColor, focusFog(world, 1.0));
 	return mix(col, uFogColor, fogAmount(depth));
 }
 
@@ -155,7 +223,7 @@ vec3 lantern(vec3 p, vec3 n) {
 		float flicker = 0.93 + 0.07 * sin(uTime * (7.0 + float(i) * 2.3) + float(i) * 4.0);
 		sum += uLanternCol[i] * lam * flicker * ring * 1.5 / (1.0 + dot(d, d) * 0.6);
 	}
-	for (int i = 0; i < 2; i++) {
+	for (int i = 0; i < ${WINDOW_SLOTS}; i++) {
 		vec3 w = uWindowPos[i] - p;
 		float wl = max(dot(n, normalize(w)), 0.0) * 0.8 + 0.2;
 		sum += WINDOW_COL * wl * 0.5 / (1.0 + dot(w, w) * 1.4);
@@ -210,7 +278,8 @@ varying vec3 vWorld;
 varying float vDepth;
 void main() {
 	float flicker = 0.95 + 0.05 * sin(uTime * 9.0 + vWorld.x * 3.0);
-	CLASS_OUT(mix(vColor * flicker, uFogColor, fogAmount(vDepth) * 0.35), ${CLASS.warm});
+	float fog = max(fogAmount(vDepth) * 0.35, focusFog(vWorld, 1.5) * 0.6);
+	CLASS_OUT(mix(vColor * flicker, uFogColor, fog), ${CLASS.warm});
 }
 `;
 
@@ -221,7 +290,8 @@ varying vec3 vWorld;
 varying float vDepth;
 void main() {
 	float pulse = 0.8 + 0.2 * sin(uTime * 1.3 + vWorld.x * 0.7 + vWorld.z * 0.4);
-	CLASS_OUT(mix(vColor * pulse, uFogColor, fogAmount(vDepth) * 0.5), ${CLASS.sparkle});
+	float fog = max(fogAmount(vDepth) * 0.5, focusFog(vWorld, 1.2));
+	CLASS_OUT(mix(vColor * pulse, uFogColor, fog), ${CLASS.sparkle});
 }
 `;
 

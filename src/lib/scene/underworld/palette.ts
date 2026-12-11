@@ -18,7 +18,7 @@ export const PALETTE = {
 	amberDeep: '#e08a22'
 } as const;
 
-/** Lantern colours in hut order (hut-a, hut-b). */
+/** Lantern colours, alternating amber tones (shelter, About, Halkbank, village houses). */
 export const LANTERN_COLOURS = [
 	PALETTE.amber,
 	PALETTE.amberDeep,
