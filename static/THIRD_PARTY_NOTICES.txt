@@ -748,6 +748,55 @@ Even under the QAL, use inside a product (this website) would be permitted. The 
 served only as part of the site, not offered as a separate download.
 
 
+===== docs/licenses/quaternius-wanderer-CC0.txt =====
+Quaternius — Universal Animation Library 1 + 2, and "Male_Ranger"
+(Modular Character Outfits – Fantasy)
+=================================================================================
+
+Used as: src/lib/scene/wave/wanderer/data/ (body and movements of the figure that walks inside the
+wave). Its cloak, hair, face and all shading are the site's own code
+(src/lib/scene/wave/wanderer/).
+
+Author:   Quaternius (https://quaternius.com)
+Licence:  CC0 1.0 Universal (Public Domain Dedication)
+          https://creativecommons.org/publicdomain/zero/1.0/
+Credit:   not required by CC0; given here as a courtesy.
+
+Source
+------
+Each download carries its own License.txt; all three state "CC0 1.0 Universal (CC0 1.0) Public
+Domain Dedication" and "Models by @Quaternius".
+
+1. Universal Animation Library [Standard] — clips Idle_Loop, Idle_Torch_Loop, Walk_Loop,
+   Jog_Fwd_Loop, Jump_Start, Jump_Loop, Sitting_Enter, Sitting_Idle_Loop, Sitting_Exit
+   Page:      https://quaternius.com/packs/universalanimationlibrary.html
+   Date:      2026-12-14
+   Raw file:  "Universal Animation Library[Standard].zip", 15,904,933 bytes
+   SHA-256:   cc73fc4e495b82958207316596317a3f40b9fa38065bde1027937452da537724
+2. Universal Animation Library 2 [Standard] — clip Idle_Lantern_Loop
+   Page:      https://quaternius.com/packs/universalanimationlibrary2
+   Date:      2026-12-14
+   Raw file:  "Universal Animation Library 2[Standard].zip", 18,735,003 bytes
+   SHA-256:   4008ea208a604773a2b2177d965f0f5d3195498b5bf838c3f5785d68e95f2a68
+3. Modular Character Outfits – Fantasy, Male_Ranger — body and skeleton
+   From:      the Mesh2Motion project's copy on GitHub
+   Date:      2026-12-14
+   Raw files: Male_Ranger.gltf, 41,447 bytes,
+              SHA-256 e1033a212332d84d98c19bc4927c621635478d0aa15d13c79da68d3ba9e0196f
+              Male_Ranger.bin, 1,746,884 bytes,
+              SHA-256 5bbb0d42cb324c6c27ce00417e68a876d92978f07d161f83590f0d7c0570eff6
+
+Modifications (done once at development time, not at build time)
+-----------------------------------------------------------------
+- body.pack: the Ranger's body with changed proportions, without its original materials, stored as
+  plain numbers and gzipped; body.json describes how it is laid out;
+- moves.json: walking, running, jumping, standing and sitting movements, copied onto that skeleton
+  and adjusted.
+Result: body.pack, 1,523,859 bytes,
+        SHA-256 8364070b3b440b4e8ffb2da1f709f3feb3a509be301739d3f0be7d1926b94a51
+        moves.json, 501,799 bytes,
+        SHA-256 d71a10d23acb79edfae60e053e997efa8c64e2f3cf21c491c973500cea8e6969
+
 ===== @fontsource/dm-mono 5.3.0 =====
 DM Mono (weight 400, Latin subset) is self-hosted from the npm package @fontsource/dm-mono 5.3.0 (Google Fonts revision v16, 2025-09-16) and used only to draw the Underworld's ASCII glyph atlas. It is the same font as docs/licenses/dm-mono-OFL.txt above and is licensed under the SIL Open Font License, Version 1.1; that section carries the complete notice. The package's copyright line additionally lists: DMMono-LightItalic.ttf, DMMono-Regular.ttf, DMMono-Italic.ttf, DMMono-Medium.ttf, DMMono-MediumItalic.ttf: Copyright 2020 The DM Mono Project Authors (https://www.github.com/googlefonts/dm-mono)
 

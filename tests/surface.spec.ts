@@ -12,6 +12,7 @@ import {
 	returnButton,
 	scene,
 	skipIntro,
+	VALLEY,
 	waitLayer
 } from './helpers';
 
@@ -380,7 +381,7 @@ test.describe('reduced motion', () => {
 				([selector, target]) =>
 					new Promise<{ ms: number; fades: string[]; opacities: string[] }>((resolve) => {
 						const element = document.querySelector<HTMLElement>('.home-scene')!;
-						const canvas = element.querySelector('canvas')!;
+						const canvas = element.querySelector<HTMLElement>('.scene-stage')!;
 						const fades: string[] = [];
 						const opacities: string[] = [];
 						const start = performance.now();
@@ -403,7 +404,7 @@ test.describe('reduced motion', () => {
 		expect(dive.fades).toContain('220ms');
 		expect(dive.opacities).toContain('0');
 		await expectUnderworld(page);
-		await expect(scene(page).locator('canvas')).toHaveCSS('opacity', '1');
+		await expect(scene(page).locator('.scene-stage')).toHaveCSS('opacity', '1');
 		await idle();
 
 		const rise = await swap('[data-surface-return]', 'surface');
@@ -424,7 +425,7 @@ test.describe('WebGL2 unavailable', () => {
 		await expect(fallback).toBeVisible();
 		await expect(fallback).toHaveAttribute('data-fallback-layer', 'surface');
 		await expect(fallback).toHaveCSS('opacity', '1');
-		await expect(scene(page).locator('canvas')).toHaveCSS('opacity', '0');
+		await expect(scene(page).locator('.scene-stage')).toHaveCSS('opacity', '0');
 		await expectSurface(page);
 
 		await diveButton(page).click();
@@ -453,7 +454,7 @@ test.describe('renderer', () => {
 	}) => {
 		await instrumentScene(page);
 		await skipIntro(page);
-		await openHome(page);
+		await openHome(page, 'ready', VALLEY);
 		await expect(scene(page)).toHaveAttribute('data-scene-flowers', /^[1-9]\d*$/);
 		await expect(page.locator('canvas')).toHaveCount(1);
 		await expect(scene(page).locator('canvas')).toHaveCount(1);

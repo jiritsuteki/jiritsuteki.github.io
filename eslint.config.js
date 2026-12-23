@@ -23,6 +23,14 @@ export default defineConfig(
 		}
 	},
 	{
+		// Copied from the lab as they are (see src/lib/scene/wave/index.ts); not typed there.
+		files: ['src/lib/scene/wave/**/*.js'],
+		rules: {
+			'@typescript-eslint/ban-ts-comment': 'off',
+			'@typescript-eslint/no-unused-vars': 'off'
+		}
+	},
+	{
 		files: ['**/*.svelte', '**/*.svelte.ts', '**/*.svelte.js'],
 		languageOptions: {
 			parserOptions: {

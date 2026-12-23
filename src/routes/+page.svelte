@@ -8,6 +8,7 @@
 	import HomeScene from '$lib/components/scene/HomeScene.svelte';
 	import ProfilePanel from '$lib/components/scene/ProfilePanel.svelte';
 	import SurfaceOverlay from '$lib/components/scene/SurfaceOverlay.svelte';
+	import WorldHint from '$lib/components/scene/WorldHint.svelte';
 	import SurfaceReturn from '$lib/components/scene/SurfaceReturn.svelte';
 	import LocationMap from '$lib/components/icons/LocationMap.svelte';
 	import AvailabilityChartLine from '$lib/components/icons/AvailabilityChartLine.svelte';
@@ -59,10 +60,14 @@
 	const panelOpen = $derived(underworld && (layers.panelOpen || forced));
 
 	// Phase 3A: the valley takes keys and taps only while resting there with the panel closed.
+	let worldLive = $state(true);
 	const worldInput = $derived(ready && underworld && layers.idle && !panelOpen);
 	$effect(() => {
 		const on = worldInput;
-		untrack(() => controller?.setWorldInput(on));
+		untrack(() => {
+			controller?.setWorldInput(on);
+			worldLive = controller?.live ?? true;
+		});
 	});
 
 	function sceneReady(next: HomeSceneController | null) {
@@ -169,6 +174,8 @@
 	progress={layers.pull}
 	onrise={() => layers.requestRise()}
 />
+
+<WorldHint visible={worldInput && !forced} live={worldLive} />
 
 <ProfilePanel
 	id={PANEL_ID}

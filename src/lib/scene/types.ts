@@ -27,6 +27,12 @@ export interface SceneLayer {
 	bindHost?(host: { wake(): void }): void;
 	/** True while the layer animates something the visitor started (keeps the RAF alive). */
 	busy?(): boolean;
+	/** Called every frame while another layer is drawn: stay ready to take over. */
+	warm?(): void;
+	/** The layer became the one being drawn, or stopped being it. */
+	setActive?(active: boolean): void;
+	/** False when the visitor can only look (a film instead of a world). Default true. */
+	readonly live?: boolean;
 	/** World input (keys, taps) on/off: the page owns when the world may take it. */
 	setInputEnabled?(enabled: boolean): void;
 	/** Wheel over the world, CSS px (+ = zoom out). */

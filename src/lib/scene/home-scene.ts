@@ -1,7 +1,7 @@
 import { WebGLRenderer } from 'three';
 import { flowerCount } from './flower-geometry';
 import { createSurfaceLayer, NIGHT, type SurfaceLayer } from './surface';
-import { TIMING } from './timing';
+import { TIMING, VALLEY_FOG, WAVE_DARK } from './timing';
 import type { LayerId, PointerState, SceneLayer, TransitionDirection } from './types';
 
 export type { LayerId, SceneLayer } from './types';
@@ -44,6 +44,8 @@ export interface HomeSceneController {
 	transition(to: LayerId, options: TransitionOptions): Promise<TransitionResult>;
 	setPointer(x: number, y: number, active?: boolean): void;
 	setReducedMotion(reduced: boolean): void;
+	/** False when the Underworld can only be watched. */
+	readonly live: boolean;
 	/** Phase 3A: lets the underworld take keys and taps (page decides: resting, no panel). */
 	setWorldInput(enabled: boolean): void;
 	/** Phase 3A: wheel over the underworld zooms its camera. */
@@ -86,6 +88,8 @@ export function createHomeScene(
 		// three.js r163+ requires WebGL2; its constructor throws when no context is available.
 		return null;
 	}
+	// The first Underworld, a valley, still stands behind `?world=valley`.
+	const valley = new URLSearchParams(window.location.search).get('world') === 'valley';
 	renderer.setClearColor(NIGHT, 1);
 	const gl = renderer;
 
@@ -126,10 +130,12 @@ export function createHomeScene(
 
 	function build(id: LayerId): Promise<SceneLayer | null> {
 		if (id === 'surface') {
-			surface = createSurfaceLayer({ flowers });
+			surface = createSurfaceLayer({ flowers, dark: valley ? VALLEY_FOG : WAVE_DARK });
 			return Promise.resolve(surface);
 		}
-		return import('./underworld').then((module) => module.createUnderworldLayer());
+		return valley
+			? import('./underworld').then((module) => module.createUnderworldLayer())
+			: import('./wave').then((module) => module.createWaveLayer());
 	}
 
 	function ensure(id: LayerId): Promise<SceneLayer | null> {
@@ -188,6 +194,7 @@ export function createHomeScene(
 		advanceTween(performance.now());
 		layer.update(time, dt, pointer);
 		layer.render(gl);
+		if (!reduced) for (const other of layers.values()) if (other !== layer) other.warm?.();
 	}
 
 	function frame(now: number) {
@@ -237,6 +244,7 @@ export function createHomeScene(
 				return false;
 			}
 			active = id;
+			for (const [key, other] of layers) other.setActive?.(key === id);
 			last = 0;
 			if (!lost) {
 				draw(0);
@@ -305,6 +313,9 @@ export function createHomeScene(
 		},
 		get flowers() {
 			return surface?.flowerCount ?? 0;
+		},
+		get live() {
+			return layers.get('underworld')?.live ?? true;
 		},
 		show(id) {
 			// A plain show (reduced motion, fallback) presents the layer at rest: a layer left at

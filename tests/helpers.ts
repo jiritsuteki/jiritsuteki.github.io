@@ -158,14 +158,16 @@ export const probe = (page: Page) =>
 export const homeContext = async (page: Page) =>
 	(await probe(page)).contexts.find((entry) => entry.home)!;
 
+/** The first Underworld (valley, horse); the site itself now leads to the wave. */
+export const VALLEY = '/?world=valley';
 export const scene = (page: Page) => page.locator('.home-scene');
 export const diveButton = (page: Page) =>
 	page.getByRole('button', { name: 'Dive into the portfolio' });
 export const returnButton = (page: Page) =>
 	page.getByRole('button', { name: 'Return to the Surface' });
 
-export async function openHome(page: Page, status: 'ready' | 'fallback' = 'ready') {
-	await page.goto('/');
+export async function openHome(page: Page, status: 'ready' | 'fallback' = 'ready', path = '/') {
+	await page.goto(path);
 	await expect(page.locator('[data-home-ready]')).toHaveAttribute('data-home-ready', 'true');
 	await expect(scene(page)).toHaveAttribute('data-scene-status', status);
 	await expect(scene(page)).toHaveAttribute('data-scene-layer', 'surface');

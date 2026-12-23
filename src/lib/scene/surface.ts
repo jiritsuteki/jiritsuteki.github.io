@@ -27,7 +27,7 @@ import {
 	STAR_FRAGMENT,
 	STAR_VERTEX
 } from './flower-shaders';
-import { DIVE, ease, VALLEY_FOG } from './timing';
+import { DIVE, ease } from './timing';
 import type { SceneLayer } from './types';
 
 export const NIGHT = '#050507';
@@ -40,7 +40,7 @@ export interface SurfaceLayer extends SceneLayer {
 	readonly flowerCount: number;
 }
 
-export function createSurfaceLayer(options: { flowers: number }): SurfaceLayer {
+export function createSurfaceLayer(options: { flowers: number; dark: string }): SurfaceLayer {
 	const scene = new Scene();
 	scene.background = new Color(NIGHT);
 	const camera = new PerspectiveCamera(50, 1, 0.05, 160);
@@ -49,9 +49,9 @@ export function createSurfaceLayer(options: { flowers: number }): SurfaceLayer {
 	let dive = 0;
 	let reduced = false;
 	let time = 0;
-	// Shared by every Surface material: the dive's last stretch sinks into the valley fog.
+	// Shared by every Surface material: the dive's last stretch sinks into the swap colour.
 	const sink = { value: 0 };
-	const fog = { value: displayColor(VALLEY_FOG) };
+	const fog = { value: displayColor(options.dark) };
 
 	const skyGeometry = new SphereGeometry(140, 32, 16);
 	const skyMaterial = new ShaderMaterial({
@@ -124,7 +124,7 @@ export function createSurfaceLayer(options: { flowers: number }): SurfaceLayer {
 	});
 
 	// Final full-screen fog cover (one non-instanced triangle, drawn only while sinking), so
-	// p = 1 is exactly VALLEY_FOG whatever the meadow shaders left on screen.
+	// p = 1 is exactly the swap colour whatever the meadow shaders left on screen.
 	const coverGeometry = new BufferGeometry();
 	coverGeometry.setAttribute(
 		'position',

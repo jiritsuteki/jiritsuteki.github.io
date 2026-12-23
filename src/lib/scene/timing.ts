@@ -43,6 +43,8 @@ export const TIMING = {
 } as const;
 
 /** Colour both layers show at the swap. Display-space sRGB, written to the screen as-is. */
+export const WAVE_DARK = '#040405';
+/** The same for the valley (`?world=valley`). */
 export const VALLEY_FOG = '#0b1118';
 
 export const ease = {

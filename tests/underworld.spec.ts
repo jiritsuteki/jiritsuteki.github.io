@@ -9,7 +9,8 @@ import {
 	panelToggle,
 	returnButton,
 	scene,
-	skipIntro
+	skipIntro,
+	VALLEY
 } from './helpers';
 
 const PANEL_KEY = 'ozerk.home-panel.v1';
@@ -32,7 +33,7 @@ async function openWarm(page: Page) {
 	const built = page.waitForResponse((response) => /\/models\/horse\.glb/.test(response.url()), {
 		timeout: 30_000
 	});
-	await openHome(page);
+	await openHome(page, 'ready', VALLEY);
 	await built;
 	await page.waitForTimeout(500);
 }

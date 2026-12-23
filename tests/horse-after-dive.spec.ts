@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { TIMING } from '../src/lib/scene/timing';
-import { diveButton, openHome, panelToggle, scene, skipIntro } from './helpers';
+import { diveButton, openHome, panelToggle, scene, skipIntro, VALLEY } from './helpers';
 
 /**
  * Regression (Adım 2): after the first dive the horse ignored WASD and taps, while a reload
@@ -62,7 +62,7 @@ test.describe('horse input after the dive', () => {
 
 	test('the first dive leaves the horse controllable by keys and taps', async ({ page }) => {
 		test.setTimeout(90_000);
-		await openHome(page);
+		await openHome(page, 'ready', VALLEY);
 		await diveButton(page).click();
 		await horseReady(page);
 
@@ -78,7 +78,7 @@ test.describe('horse input after the dive', () => {
 
 	test('control: a reload straight into the Underworld also moves the horse', async ({ page }) => {
 		test.setTimeout(90_000);
-		await openHome(page);
+		await openHome(page, 'ready', VALLEY);
 		await diveButton(page).click();
 		await expect(scene(page)).toHaveAttribute('data-scene-layer', 'underworld');
 		await page.reload();

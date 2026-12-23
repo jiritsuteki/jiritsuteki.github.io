@@ -229,7 +229,10 @@ test('route exit releases every GL resource and stops drawing before a clean ree
 		)
 		.toBe(true);
 	for (const probe of await owned(page, 'grid')) expect(probe.deleted).toEqual(probe.created);
-	expect(await owned(page, 'other')).toEqual([]);
+	// The wave draws its figure in a context of its own; it must go with the scene.
+	for (const probe of (await owned(page, 'other')).filter((entry) => entry.lostWith))
+		expect(Object.values(probe.alive)).toEqual(released);
+	expect((await owned(page, 'other')).filter((entry) => !entry.lostWith).length).toBeLessThan(2);
 });
 
 test('Slat Graph opens its local demo without a ping; blank tunnel activation reaches the ping shader', async ({

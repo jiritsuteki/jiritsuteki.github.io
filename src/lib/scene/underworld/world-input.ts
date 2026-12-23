@@ -1,4 +1,5 @@
-import { INTERACTIVE, PANEL_SELECTOR } from '../snap-input';
+import { PANEL_SELECTOR } from '../snap-input';
+import { overUi, typing } from '../world-ui';
 
 /**
  * World input for the valley (Phase 3A). The scene canvas sits behind the page
@@ -9,17 +10,6 @@ import { INTERACTIVE, PANEL_SELECTOR } from '../snap-input';
  * sends the horse to the ground point under it. `enabled` is driven by the page (underworld,
  * resting, no panel open); disabling releases held keys.
  */
-
-const UI = [
-	INTERACTIVE,
-	PANEL_SELECTOR,
-	'header',
-	'nav',
-	'[data-home-header]',
-	'[data-surface-return]',
-	'.surface-overlay',
-	'[role="dialog"]'
-].join(', ');
 
 const KEYS: Record<string, readonly [number, number]> = {
 	w: [0, -1],
@@ -44,18 +34,6 @@ export interface WorldInputOptions {
 export interface WorldInput {
 	setEnabled(enabled: boolean): void;
 	dispose(): void;
-}
-
-const overUi = (target: EventTarget | null) =>
-	target instanceof Element && target.closest(UI) !== null;
-
-function typing(target: EventTarget | null) {
-	if (!(target instanceof HTMLElement)) return false;
-	return (
-		target.isContentEditable ||
-		target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])') !==
-			null
-	);
 }
 
 export function createWorldInput(options: WorldInputOptions): WorldInput {

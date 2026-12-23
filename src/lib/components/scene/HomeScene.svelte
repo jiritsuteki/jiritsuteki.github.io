@@ -100,7 +100,10 @@
 		<span class="fallback-stars"></span>
 		<span class="fallback-meadow"></span>
 	</div>
-	<canvas bind:this={canvas} style:opacity={revealed && visible && live && !hold ? 1 : 0}></canvas>
+	<!-- A layer may add a canvas of its own next to this one, so the fade belongs to the stage. -->
+	<div class="scene-stage" style:opacity={revealed && visible && live && !hold ? 1 : 0}>
+		<canvas bind:this={canvas}></canvas>
+	</div>
 </div>
 
 <style>
@@ -113,7 +116,14 @@
 		pointer-events: none;
 		background: #000;
 	}
-	canvas,
+	canvas {
+		position: absolute;
+		inset: 0;
+		display: block;
+		width: 100%;
+		height: 100%;
+	}
+	.scene-stage,
 	.scene-fallback {
 		position: absolute;
 		inset: 0;
@@ -129,8 +139,8 @@
 	}
 	.scene-fallback[data-fallback-layer='underworld'] {
 		background:
-			radial-gradient(90% 45% at 50% 82%, #1a110c 0%, #0b0809 50%, transparent 80%),
-			linear-gradient(to bottom, #040306 0%, #07060a 60%, #0d0909 100%);
+			radial-gradient(90% 45% at 50% 82%, #101013 0%, #08080a 50%, transparent 80%),
+			linear-gradient(to bottom, #040405 0%, #060607 60%, #09090b 100%);
 	}
 	.fallback-stars {
 		position: absolute;
@@ -162,7 +172,7 @@
 		opacity: 0;
 	}
 	@media (prefers-reduced-motion: reduce) {
-		canvas,
+		.scene-stage,
 		.scene-fallback {
 			transition-duration: 200ms;
 		}
