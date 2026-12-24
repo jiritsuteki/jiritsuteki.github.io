@@ -97,6 +97,9 @@ export async function createWave(
 		pitch: 0.12,
 		zoom: 1,
 		arrive: 0,
+		nx: 0,
+		nz: 0,
+		slip: 0,
 		F: 1,
 		tx: 0,
 		tz: 0,
@@ -179,22 +182,26 @@ export async function createWave(
 		S.x += Math.sin(S.heading) * S.speed * dt;
 		S.z += Math.cos(S.heading) * S.speed * dt;
 		// The wave draws back before you and never quite lets you go: no edge, and no arriving either.
-		const foot = 2.6 - 1.7 * coming.tight;
+		const foot = shape.big ? 9 : 2.6;
 		S.base +=
-			(clamp(S.base, S.x - lerp(15, foot, coming.tight), S.x - foot) - S.base) *
-			(1 - Math.exp(-dt * 4));
-		S.base = Math.min(S.base, S.x - foot + 0.7 * (1 - coming.tight));
-		// Sit and wait: then it is the wave that comes (coming.js).
+			(clamp(S.base, S.x - (shape.big ? 52 : 15), S.x - foot) - S.base) * (1 - Math.exp(-dt * 4));
+		S.base = Math.min(S.base, S.x - foot + 0.7);
+		// Sit and wait: then the place changes around you (coming.js). Figure and eye stay exactly where they are.
 		if (coming.step(dt, figure.seated)) {
-			S.ty = dunes(S.x, S.z, S.t);
+			place(1 - shape.big);
+			S.ty += dunes(S.x, S.z, S.t) - S.y;
 			S.lift = 0;
+			S.slip = 1;
 			cam.old = null;
 			rings.forEach((r) => (r[2] = -99));
 			sound.answer();
 		}
-		shape.tight = coming.tight;
-		sound.wave(coming.tight, coming.hurry, coming.light);
-		S.lz += (34 - 15 * coming.tight - S.speed * 2.2 - S.lz) * (1 - Math.exp(-dt * 0.5));
+		sound.wave(
+			Math.min(1, coming.wrap) * (coming.wrap > 1 ? 2 - coming.wrap : 1),
+			coming.hurry,
+			coming.light
+		);
+		S.lz += ((shape.big ? 105 : 34) - S.speed * 2.2 - S.lz) * (1 - Math.exp(-dt * 0.5));
 		const e = 0.3,
 			y = dunes(S.x, S.z, S.t);
 		S.y = y;
@@ -209,6 +216,8 @@ export async function createWave(
 			windZ: calmUser ? -0.2 : -0.7,
 			eye: v.copy(cam.p).setY(cam.p.y - y)
 		});
+		S.nx += (S.sx - S.nx) * (1 - Math.exp(-dt * 2));
+		S.nz += (S.sz - S.nz) * (1 - Math.exp(-dt * 2));
 		figure.facing = S.heading;
 		S.drop = feet(
 			dt,
@@ -259,27 +268,38 @@ export async function createWave(
 		sound.calm(S.calm);
 		S.flow += dt * (1 - 0.72 * S.calm);
 		// After a while the eye leaves you behind.
-		const away = figure.seated > 0.3 || coming.tight > 0 ? 0 : smoothstep(S.still, 6, 30);
+		const away = figure.seated > 0.3 || coming.now > 0 ? 0 : smoothstep(S.still, 6, 30);
 		S.far += (away - S.far) * (1 - Math.exp(-dt * (away > S.far ? 1.5 : 1.3)));
 		S.tx += (S.x - S.tx) * (1 - Math.exp(-dt * 6));
 		S.tz += (S.z - S.tz) * (1 - Math.exp(-dt * 6));
 		S.ty += (y + figure.state.y * 0.5 - S.ty) * (1 - Math.exp(-dt * 4));
 		S.arrive = Math.max(0, S.arrive - dt / 3.4);
 		aim();
+		S.slip = Math.max(0, S.slip - dt / 6);
 	}
+	/** Which place: 0 the wave, 1 the same wave as high as a mountain. */
+	function place(big) {
+		shape.big = big;
+		sound.place(big);
+		S.base = S.x - (big ? 30 : 9);
+		S.lz = big ? 105 : 34;
+	}
+	const rel = new THREE.Vector3(),
+		slip = new THREE.Vector3();
 	function aim() {
 		const f = S.far * S.far * (3 - 2 * S.far),
-			ct = coming.tight,
-			dist = lerp(lerp(6.2 * S.zoom, 4.9, ct) * (1 + 0.05 * S.speed), 33, f),
-			yaw = lerp(S.yaw + f * 0.1, 0.05, ct),
-			pitch = lerp(lerp(S.pitch, 0.06, ct), 0.085, f),
+			ct = coming.near,
+			back = shape.big ? 15 : 6.2,
+			dist = lerp(lerp(back * S.zoom, 4.9, ct) * (1 + 0.05 * S.speed), shape.big ? 48 : 33, f),
+			yaw = S.yaw + f * 0.1,
+			pitch = lerp(lerp(S.pitch, 0.1, ct), 0.085, f),
 			seat = figure.seated * 0.5 * (1 - f);
 		const p = cam.p.set(
 			S.tx + Math.sin(yaw) * Math.cos(pitch) * dist,
 			S.ty + 1.25 - seat + Math.sin(pitch) * dist,
 			S.tz + Math.cos(yaw) * Math.cos(pitch) * dist
 		);
-		p.x = Math.max(p.x, S.base - 7);
+		p.x = Math.max(p.x, S.base - (shape.big ? 20 : 7));
 		const fall = S.arrive * S.arrive * (3 - 2 * S.arrive);
 		p.y += 9 * fall;
 		p.z += 5 * fall;
@@ -298,12 +318,19 @@ export async function createWave(
 		}
 		S.lift = lerp(S.lift ?? 0, up - p.y, 0.06);
 		p.y += S.lift;
+		// The place has just changed: the eye goes on from where it was.
+		const at = v.set(S.tx, S.ty, S.tz);
+		if (S.slip === 1) slip.copy(rel).add(at).sub(p);
+		if (S.slip > 0) p.addScaledVector(slip, S.slip * S.slip * (3 - 2 * S.slip));
+		else rel.copy(p).sub(at);
 		// Look past the figure: it stands low in the picture and the wave has the room above.
 		const L = v
 				.set(S.tx, S.ty + 1.35 - seat, S.tz)
 				.sub(p)
 				.normalize(),
-			tilt = (lerp(0.155, 0.17, f) + 0.07 * coming.tight) * clamp(S.zoom, 0.3, 1),
+			tilt =
+				lerp(0.155 + 0.13 * shape.big * (1 - coming.near), 0.17 + 0.05 * shape.big, f) *
+				clamp(S.zoom, 0.3, 1),
 			h = Math.atan2(L.x, L.z) + lerp(0.13, 0.0, f) * clamp(S.zoom, 0.3, 1),
 			q = Math.asin(clamp(L.y, -1, 1)) + tilt;
 		cam.f.set(Math.sin(h) * Math.cos(q), Math.sin(q), Math.cos(h) * Math.cos(q));
@@ -345,7 +372,7 @@ export async function createWave(
 		eye.projectionMatrix.makePerspective(-e, e, e, -e, a, b);
 		eye.projectionMatrixInverse.copy(eye.projectionMatrix).invert();
 		// The figure lives on a flat world of its own; it is only lifted to the hill (feet.js bends the legs). Sitting, it tips a little with the ground, as a whole.
-		nrm.set(-S.sx, 1, -S.sz).normalize();
+		nrm.set(-S.nx, 1, -S.nz).normalize();
 		tip.identity().slerp(tip.clone().setFromUnitVectors(v.set(0, 1, 0), nrm), 0.6 * figure.seated);
 		stand.makeRotationFromQuaternion(tip);
 		const o = v.set(S.x, 0, S.z).applyMatrix4(stand);
@@ -397,7 +424,7 @@ export async function createWave(
 	}
 	function paint(dt, part = 1) {
 		const F = S.F,
-			L = [S.base + 0.1 * (S.x - S.base), 6 + 1.5 * S.heart, S.z - S.lz];
+			L = [S.base + 0.1 * (S.x - S.base), (shape.big ? 24 : 6) + 1.5 * S.heart, S.z - S.lz];
 		figure.light({
 			key: [L[0] - S.x, 5, L[2] - S.z],
 			keyCol: [0.32, 0.33, 0.35],
@@ -420,24 +447,20 @@ export async function createWave(
 		d[0] = S.t;
 		d[1] = S.flow;
 		d[2] = S.frame % 1024;
-		const many =
-			Math.max(2048, count * part * (1 - 0.12 * coming.tight - 0.28 * coming.hurry)) & ~255;
+		const many = Math.max(2048, count * part * (1 - 0.15 * coming.hurry)) & ~255;
 		d[3] = many;
 		put(4, cam.p, F);
 		put(8, cam.r, S.calm);
 		put(12, cam.u, S.heart);
 		put(16, cam.f, S.base);
-		d.set(
-			[...L, (1 + 0.35 * S.heart) * (1 - 0.62 * coming.tight), S.x, S.y, S.z, figure.seated],
-			20
-		);
+		d.set([...L, 1 + 0.35 * S.heart, S.x, S.y, S.z, figure.seated], 20);
 		put(28, c.p, cam.old ? 1 - (1 - (S.keep ?? 0.86)) * Math.min(1.5, dt * 60) : 0);
-		put(32, c.r, 0);
-		put(36, c.u, 0);
+		put(32, c.r, shape.big);
+		put(36, c.u, coming.reach);
 		put(40, c.f, Math.max(0.3, cam.p.y - S.y));
 		d.set(o ? o.rect : [-9, -9, 1, 1], 44);
-		d.set([o?.z ?? 0, expo * coming.light, o?.n ?? 1, coming.dim], 48);
-		d.set([coming.tight, coming.hurry, coming.rush, coming.white], 68);
+		d.set([o?.z ?? 0, expo, o?.n ?? 1, 1], 48);
+		d.set([coming.wrap, coming.hurry, coming.rush, coming.white], 68);
 		for (let i = 0; i < 4; i++) {
 			const h = steps ? hits.shift() : null;
 			d.set(h ?? [0, 0, 0, 1], 52 + i * 4);
@@ -520,7 +543,7 @@ export async function createWave(
 			if (re) size();
 			else recount();
 		};
-		if (coming.tight > 0.02 || coming.waking < 6) return; // never while the wave comes
+		if (coming.now > 0) return; // never while the place changes
 		if (trial && --trial.wait <= 0) {
 			const t = trial;
 			trial = null;
@@ -640,6 +663,7 @@ export async function createWave(
 		sound,
 		quality,
 		coming,
+		place,
 		log,
 		name: dev.name,
 		tick,
@@ -661,8 +685,8 @@ export async function createWave(
 				S.arrive > 0 ||
 				figure.state.y > 0 ||
 				(figure.seated > 0 && figure.seated < 1) ||
-				coming.tight > 0 ||
-				coming.waking > 0
+				coming.now > 0 ||
+				S.slip > 0
 			);
 		},
 		/** Reduced motion, on or off. */
